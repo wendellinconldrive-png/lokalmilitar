@@ -5,7 +5,7 @@ import html2canvas from "html2canvas";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -14,6 +14,7 @@ import CustomerSignaturePad from "@/components/CustomerSignaturePad";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import { focusNextField } from "@/lib/keyboardNavigation";
+import { parseOrderMessage } from "@/lib/orderMessageParser";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
@@ -76,6 +77,8 @@ export default function Orders({ mode }) {
   const [vendors, setVendors] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [whatsappMessage, setWhatsappMessage] = useState("");
+  const [messageParseIssues, setMessageParseIssues] = useState([]);
   const [printing, setPrinting] = useState(null);
   const [printingVendor, setPrintingVendor] = useState(null);
   const [printMode, setPrintMode] = useState("a4"); // a4 | 80
@@ -125,6 +128,8 @@ export default function Orders({ mode }) {
 
   const openNew = useCallback(() => {
     const assignedVendor = vendors.find((vendor) => vendor.id === user?.vendor_id);
+    setWhatsappMessage("");
+    setMessageParseIssues([]);
     setEditing({
       ...BLANK_ORDER,
       ...(isTrocas ? { type: "TROCA" } : {}),
@@ -132,6 +137,21 @@ export default function Orders({ mode }) {
     });
     setOpen(true);
   }, [vendors, user?.vendor_id, isTrocas]);
+  const readWhatsAppMessage = () => {
+    const result = parseOrderMessage(whatsappMessage, customers, products);
+    setMessageParseIssues(result.issues);
+    if (result.items.length === 0) {
+      toast.error(result.issues[0] || "Nenhum item reconhecido na mensagem");
+      return;
+    }
+    setEditing((current) => ({
+      ...current,
+      customer_id: result.customer?.id || "",
+      customer_name: result.customer?.name || "",
+      items: result.items,
+    }));
+    toast.success(`${result.items.length} item(ns) montado(s). Confira cliente, produtos, tamanhos e quantidades antes de salvar.`);
+  };
   const newOrderShortcut = location.state?.newOrderShortcut;
   useEffect(() => {
     if (!newOrderShortcut) return;
@@ -981,6 +1001,32 @@ export default function Orders({ mode }) {
           <SheetHeader><SheetTitle className="lokal-stencil">{editing?.id?`Pedido #${editing.number}`:"Novo Pedido"}</SheetTitle></SheetHeader>
           {editing && (
             <div className="space-y-3 mt-4">
+              {!editing.id && editing.type === "VENDA" && (
+                <details className="rounded border border-neutral-300 bg-neutral-50 p-3">
+                  <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                    <ClipboardPaste size={16} /> Ler pedido copiado do WhatsApp
+                  </summary>
+                  <p className="mt-2 text-xs text-neutral-600">
+                    Cole o nome do cliente na primeira linha e, nas linhas seguintes, quantidade, produto e tamanho (ex.: Bruno Paracambi / 04 fardas PP).
+                  </p>
+                  <textarea
+                    className="input mt-2"
+                    rows={5}
+                    value={whatsappMessage}
+                    onChange={(event) => setWhatsappMessage(event.target.value)}
+                    placeholder={"Bruno Paracambi\n04 fardas PP\n04 fardas P"}
+                    data-testid="whatsapp-order-message"
+                  />
+                  <button type="button" className="lm-btn lm-btn-dark mt-2" onClick={readWhatsAppMessage} data-testid="parse-whatsapp-order">
+                    <ClipboardPaste size={14} /> Montar pedido
+                  </button>
+                  {messageParseIssues.length > 0 && (
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-800" role="status" data-testid="whatsapp-order-issues">
+                      {messageParseIssues.map((issue, index) => <li key={`${issue}-${index}`}>{issue}</li>)}
+                    </ul>
+                  )}
+                </details>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <label><div className="text-[11px] font-mono text-neutral-500">Tipo</div>
                   <select className="input" value={editing.type} onChange={e=>setEditing({...editing, type:e.target.value})}>
