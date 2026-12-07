@@ -3,7 +3,11 @@ import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { CheckCircle, FileSpreadsheet, Printer, RotateCcw } from "lucide-react";
-import { summarizePayments } from "@/pages/expensePayments";
+import {
+  groupPaymentsByTypeAndStatus,
+  summarizePayments,
+  summarizePaymentsByType,
+} from "@/pages/expensePayments";
 
 const TYPE_LABELS = {
   INSUMO: "Insumo",
@@ -59,6 +63,10 @@ export default function ExpensePayments() {
     && (!selectedMonth || String(row.date || "").slice(0, 7) === selectedMonth)
   )), [rows, typeFilter, statusFilter, selectedMonth]);
   const totals = useMemo(() => summarizePayments(visibleRows), [visibleRows]);
+  const paymentGroups = useMemo(
+    () => groupPaymentsByTypeAndStatus(visibleRows, TYPE_LABELS),
+    [visibleRows],
+  );
   const selectedRows = visibleRows.filter((row) => selectedIds.includes(`${row.source}:${row.id}`));
   const allVisibleSelected = visibleRows.length > 0 && selectedRows.length === visibleRows.length;
 
@@ -128,14 +136,29 @@ export default function ExpensePayments() {
       toast.error("Permita pop-ups para gerar o relatório");
       return;
     }
-    const rowsHtml = visibleRows.map((row) => `<tr>
-      <td>${escapeHtml(formatDateShort(row.date))}</td>
-      <td>${escapeHtml(TYPE_LABELS[row.type] || row.type)}</td>
-      <td>${escapeHtml(row.description)}</td>
-      <td>${escapeHtml(supplierById[row.third_party] || row.third_party)}</td>
-      <td>${escapeHtml(row.details)}</td>
-      <td class="amount">${escapeHtml(formatBRL(row.amount))}</td>
-      <td>${row.paid ? "PAGO" : "PENDENTE"}</td>
+    const rowsHtml = paymentGroups.map((group) => `
+      <tr class="category-group"><th colspan="7">${escapeHtml(group.label)} — Total: ${escapeHtml(formatBRL(group.total))}</th></tr>
+      ${group.statuses.map((status) => `
+        <tr class="status-group">
+          <td colspan="5">${escapeHtml(status.label)} (${status.rows.length} lançamento(s))</td>
+          <td class="amount">${escapeHtml(formatBRL(status.total))}</td>
+          <td></td>
+        </tr>
+        ${status.rows.map((row) => `<tr>
+          <td>${escapeHtml(formatDateShort(row.date))}</td>
+          <td>${escapeHtml(group.label)}</td>
+          <td>${escapeHtml(row.description)}</td>
+          <td>${escapeHtml(supplierById[row.third_party] || row.third_party)}</td>
+          <td>${escapeHtml(row.details)}</td>
+          <td class="amount">${escapeHtml(formatBRL(row.amount))}</td>
+          <td>${row.paid ? "PAGO" : "PENDENTE"}</td>
+        </tr>`).join("")}
+      `).join("")}
+    `).join("");
+    const categoryTotals = summarizePaymentsByType(visibleRows, TYPE_LABELS);
+    const categoryRowsHtml = categoryTotals.map(({ label, total }) => `<tr>
+      <td>${escapeHtml(label)}</td>
+      <td class="amount">${escapeHtml(formatBRL(total))}</td>
     </tr>`).join("");
     printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Gastos e pagamentos</title>
       <style>
@@ -145,6 +168,10 @@ export default function ExpensePayments() {
         .meta{margin-bottom:16px}
         .summary{display:flex;gap:12px;margin:12px 0}
         .summary div{border:1px solid #999;padding:8px;min-width:150px}
+        .category-summary{width:auto;margin:0 0 16px}
+        .category-summary th{background:#e8e2d5;color:#222}
+        .category-group th{background:#354017}
+        .status-group td{background:#e8e2d5;font-weight:bold}
         table{width:100%;border-collapse:collapse}
         th,td{border:1px solid #aaa;padding:6px;text-align:left}
         th{background:#263653;color:#fff}
@@ -159,6 +186,10 @@ export default function ExpensePayments() {
         <div>Pago: <strong>${escapeHtml(formatBRL(totals.paid))}</strong></div>
         <div>Pendente: <strong>${escapeHtml(formatBRL(totals.pending))}</strong></div>
       </div>
+      <table class="category-summary">
+        <thead><tr><th colspan="2">Totais por categoria</th></tr></thead>
+        <tbody>${categoryRowsHtml}</tbody>
+      </table>
       <table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Fornecedor/Vendedor/Veículo</th><th>Detalhes</th><th>Valor</th><th>Situação</th></tr></thead>
       <tbody>${rowsHtml || '<tr><td colspan="7">Nenhum gasto encontrado.</td></tr>'}</tbody></table>
       </body></html>`);
@@ -244,31 +275,47 @@ export default function ExpensePayments() {
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map((row) => {
-              const key = `${row.source}:${row.id}`;
-              return (
-                <tr key={key}>
-                  <td><input
-                    type="checkbox"
-                    checked={selectedIds.includes(key)}
-                    onChange={(event) => setSelectedIds((current) => event.target.checked
-                      ? [...current, key]
-                      : current.filter((id) => id !== key))}
-                    aria-label={`Selecionar ${row.description}`}
-                    data-testid={`payment-select-${row.source}-${row.id}`}
-                  /></td>
-                  <td>{formatDateShort(row.date)}</td>
-                  <td>{TYPE_LABELS[row.type] || row.type}</td>
-                  <td>{row.description}</td>
-                  <td>{supplierById[row.third_party] || row.third_party || "—"}</td>
-                  <td>{row.details || "—"}</td>
-                  <td className="font-semibold whitespace-nowrap">{formatBRL(row.amount)}</td>
-                  <td><span className={`badge ${row.paid ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
-                    {row.paid ? `Pago${row.paid_at ? ` · ${formatDateShort(row.paid_at)}` : ""}` : "Pendente"}
-                  </span></td>
+            {paymentGroups.map((group) => (
+              <React.Fragment key={group.type}>
+                <tr className="bg-neutral-100 font-bold" data-testid={`payments-category-${group.type}`}>
+                  <td colSpan={8}>{group.label} · Total: {formatBRL(group.total)}</td>
                 </tr>
-              );
-            })}
+                {group.statuses.map((status) => (
+                  <React.Fragment key={`${group.type}-${status.paid ? "paid" : "pending"}`}>
+                    <tr className="bg-[#E8E2D5]" data-testid={`payments-status-${group.type}-${status.paid ? "paid" : "pending"}`}>
+                      <td colSpan={6} className="font-semibold">{status.label} · {status.rows.length} lançamento(s)</td>
+                      <td className="font-semibold whitespace-nowrap">{formatBRL(status.total)}</td>
+                      <td />
+                    </tr>
+                    {status.rows.map((row) => {
+                      const key = `${row.source}:${row.id}`;
+                      return (
+                        <tr key={key}>
+                          <td><input
+                            type="checkbox"
+                            checked={selectedIds.includes(key)}
+                            onChange={(event) => setSelectedIds((current) => event.target.checked
+                              ? [...current, key]
+                              : current.filter((id) => id !== key))}
+                            aria-label={`Selecionar ${row.description}`}
+                            data-testid={`payment-select-${row.source}-${row.id}`}
+                          /></td>
+                          <td>{formatDateShort(row.date)}</td>
+                          <td>{group.label}</td>
+                          <td>{row.description}</td>
+                          <td>{supplierById[row.third_party] || row.third_party || "—"}</td>
+                          <td>{row.details || "—"}</td>
+                          <td className="font-semibold whitespace-nowrap">{formatBRL(row.amount)}</td>
+                          <td><span className={`badge ${row.paid ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
+                            {row.paid ? `Pago${row.paid_at ? ` · ${formatDateShort(row.paid_at)}` : ""}` : "Pendente"}
+                          </span></td>
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+              </React.Fragment>
+            ))}
             {!loading && visibleRows.length === 0 && <tr><td colSpan={8} className="text-center text-neutral-600 py-8">Nenhum gasto encontrado neste filtro.</td></tr>}
             {loading && <tr><td colSpan={8} className="text-center text-neutral-600 py-8">Carregando gastos...</td></tr>}
           </tbody>
