@@ -1473,7 +1473,9 @@ def test_crud(admin, coll, payload):
 
 def test_financial_payments_include_expenses_and_commissions_and_update_status(admin):
     expense_id = str(uuid.uuid4())
+    delivery_expense_id = str(uuid.uuid4())
     commission_id = str(uuid.uuid4())
+    linked_order_id = str(uuid.uuid4())
     created_at = "2026-03-01T12:00:00+00:00"
     with MongoClient(os.environ["MONGO_URL"]) as client:
         database = client[os.environ["DB_NAME"]]
@@ -1487,6 +1489,16 @@ def test_financial_payments_include_expenses_and_commissions_and_update_status(a
             "toll_cost": 5,
             "daily_allowance": 15,
             "route": "TEST-RJ-SP",
+            "paid": False,
+        })
+        database.expenses.insert_one({
+            "id": delivery_expense_id,
+            "type": "VIAGEM",
+            "description": "TEST_Entrega interna",
+            "date": created_at,
+            "amount": 100,
+            "fuel_cost": 50,
+            "order_id": linked_order_id,
             "paid": False,
         })
         database.commissions.insert_one({
@@ -1503,6 +1515,7 @@ def test_financial_payments_include_expenses_and_commissions_and_update_status(a
         response = admin.get(f"{BASE_URL}/api/finance/payments")
         assert response.status_code == 200, response.text
         payments_by_id = {payment["id"]: payment for payment in response.json()}
+        assert delivery_expense_id not in payments_by_id
         assert payments_by_id[expense_id]["amount"] == 50
         assert payments_by_id[expense_id]["type"] == "VIAGEM"
         assert payments_by_id[commission_id]["type"] == "COMISSAO"
@@ -1551,6 +1564,7 @@ def test_financial_payments_include_expenses_and_commissions_and_update_status(a
         with MongoClient(os.environ["MONGO_URL"]) as client:
             database = client[os.environ["DB_NAME"]]
             database.expenses.delete_one({"id": expense_id})
+            database.expenses.delete_one({"id": delivery_expense_id})
             database.commissions.delete_one({"id": commission_id})
 
 
