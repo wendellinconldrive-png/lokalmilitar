@@ -473,7 +473,6 @@ class Product(BaseModel):
     price: float = 0
     commission: float = Field(default=1, ge=0, allow_inf_nan=False)
     shelf: Optional[str] = None
-    photo: Optional[str] = None
     photo_url: Optional[str] = None
     sizes: List[ProductSize] = []
     linked_ids: List[str] = []  # componentes usados para montagem e desmontagem reversa
@@ -610,6 +609,9 @@ class Expense(BaseModel):
     quantity: float = 0
     remaining_quantity: float = 0
     consumption_log: List[dict] = []
+    paid: bool = False
+    paid_at: Optional[str] = None
+    paid_by: Optional[str] = None
     unit: Optional[str] = None
     supplier_id: Optional[str] = None
     destination_type: Optional[str] = None
@@ -655,6 +657,11 @@ class Commission(BaseModel):
     amount: float = 0
     paid: bool = False
     created_at: str = Field(default_factory=now_iso)
+
+class PaymentStatusInput(BaseModel):
+    expense_ids: List[str] = Field(default_factory=list, max_length=5000)
+    commission_ids: List[str] = Field(default_factory=list, max_length=5000)
+    paid: bool
 
 class OrderNumberSequenceUpdate(BaseModel):
     current_number: int = Field(ge=0)
@@ -734,6 +741,8 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
                 raise HTTPException(400, "Combustível inválido")
             doc["fuel_types"] = fuel_types
             doc["fuel_type"] = fuel_types[0] if fuel_types else None
+        if coll_name == "expenses":
+            doc.update({"paid": False, "paid_at": None, "paid_by": None})
         if coll_name == "vendors" and doc.get("signature"):
             signature = doc["signature"]
             if not isinstance(signature, str) or not signature.startswith("data:image/png;base64,") or len(signature) > 1_500_000:
@@ -760,6 +769,9 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
     @router.put("/{item_id}")
     async def update(item_id: str, payload: dict, user: dict = Depends(get_current_user)):
         payload.pop("id", None)
+        if coll_name == "expenses":
+            for field in ("paid", "paid_at", "paid_by"):
+                payload.pop(field, None)
         if coll_name == "products" and "commission" in payload:
             try:
                 commission = float(payload["commission"])
@@ -1260,6 +1272,113 @@ api.include_router(make_crud("vehicles", Vehicle, route_name="auto"))
 api.include_router(make_crud("expenses", Expense))
 api.include_router(make_crud("vendors", Vendor))
 
+@api.get("/finance/payments")
+async def list_financial_payments(user: dict = Depends(require_admin)):
+    expense_projection = {
+        "_id": 0,
+        "id": 1,
+        "type": 1,
+        "description": 1,
+        "date": 1,
+        "amount": 1,
+        "fuel_cost": 1,
+        "toll_cost": 1,
+        "daily_allowance": 1,
+        "paid": 1,
+        "paid_at": 1,
+        "vehicle_name": 1,
+        "vehicle_model": 1,
+        "plate": 1,
+        "route": 1,
+        "supplier_id": 1,
+    }
+    expenses = await db.expenses.find({}, expense_projection).sort("date", -1).to_list(None)
+    commissions = await db.commissions.find(
+        {},
+        {
+            "_id": 0,
+            "id": 1,
+            "order_number": 1,
+            "vendor_name": 1,
+            "amount": 1,
+            "paid": 1,
+            "paid_at": 1,
+            "created_at": 1,
+        },
+    ).sort("created_at", -1).to_list(None)
+
+    payments = [
+        {
+            "id": expense["id"],
+            "source": "expense",
+            "type": expense.get("type") or "INSUMO",
+            "date": expense.get("date") or "",
+            "description": expense.get("description") or "",
+            "amount": sum(float(expense.get(field) or 0) for field in (
+                "amount", "fuel_cost", "toll_cost", "daily_allowance"
+            )),
+            "paid": bool(expense.get("paid", False)),
+            "paid_at": expense.get("paid_at"),
+            "third_party": expense.get("vehicle_name")
+            or expense.get("supplier_id")
+            or "",
+            "details": " · ".join(
+                value for value in (
+                    expense.get("vehicle_model"),
+                    expense.get("plate"),
+                    expense.get("route"),
+                ) if value
+            ),
+        }
+        for expense in expenses
+    ]
+    payments.extend(
+        {
+            "id": commission["id"],
+            "source": "commission",
+            "type": "COMISSAO",
+            "date": commission.get("created_at") or "",
+            "description": f"Comissão do pedido #{commission.get('order_number', '')}",
+            "amount": float(commission.get("amount") or 0),
+            "paid": bool(commission.get("paid", False)),
+            "paid_at": commission.get("paid_at"),
+            "third_party": commission.get("vendor_name") or "",
+            "details": "",
+        }
+        for commission in commissions
+    )
+    return sorted(payments, key=lambda payment: payment["date"], reverse=True)
+
+@api.post("/finance/payments/status")
+async def update_financial_payment_status(
+    payload: PaymentStatusInput,
+    user: dict = Depends(require_admin),
+):
+    if not payload.expense_ids and not payload.commission_ids:
+        raise HTTPException(400, "Selecione ao menos um pagamento")
+
+    values = {"paid": payload.paid}
+    update = {"$set": values}
+    if payload.paid:
+        values.update({"paid_at": now_iso(), "paid_by": user["id"]})
+    else:
+        update["$unset"] = {"paid_at": "", "paid_by": ""}
+
+    updated = {"expenses": 0, "commissions": 0}
+    if payload.expense_ids:
+        result = await db.expenses.update_many(
+            {"id": {"$in": payload.expense_ids}},
+            update,
+        )
+        updated["expenses"] = result.matched_count
+    if payload.commission_ids:
+        result = await db.commissions.update_many(
+            {"id": {"$in": payload.commission_ids}},
+            update,
+        )
+        updated["commissions"] = result.matched_count
+    return {"updated": updated}
+
 @api.post("/expenses/{expense_id}/consume")
 async def consume_supply(expense_id: str, payload: dict, user: dict = Depends(get_current_user)):
     quantity = float(payload.get("quantity") or 0)
@@ -1283,7 +1402,7 @@ async def consume_supply(expense_id: str, payload: dict, user: dict = Depends(ge
 # ---------- Products (custom to validate kit) ----------
 @api.get("/products")
 async def list_products(user: dict = Depends(get_current_user)):
-    return await db.products.find({}, {"_id": 0, "photo": 0}).to_list(5000)
+    return await db.products.find({}, {"_id": 0}).to_list(5000)
 
 @api.get("/products/{pid}")
 async def get_product(pid: str, user: dict = Depends(get_current_user)):
@@ -1291,17 +1410,6 @@ async def get_product(pid: str, user: dict = Depends(get_current_user)):
     if not product:
         raise HTTPException(404, "Produto não encontrado")
     return product
-
-@api.get("/products/{pid}/photo")
-async def get_product_photo(pid: str, user: dict = Depends(get_current_user)):
-    product = await db.products.find_one(
-        {"id": pid}, {"_id": 0, "photo": 1}
-    )
-    if not product:
-        raise HTTPException(404, "Produto não encontrado")
-    if not product.get("photo"):
-        raise HTTPException(404, "Produto sem foto")
-    return {"photo": product["photo"]}
 
 def validate_product_photo_url(photo_url: Optional[str]) -> Optional[str]:
     if not photo_url:
@@ -1323,8 +1431,7 @@ def validate_product_photo_url(photo_url: Optional[str]) -> Optional[str]:
 
 @api.post("/products")
 async def create_product(payload: dict, user: dict = Depends(get_current_user)):
-    if validate_product_photo_url(payload.get("photo_url")):
-        payload["photo"] = None
+    validate_product_photo_url(payload.get("photo_url"))
     obj = Product(**payload)
     doc = obj.model_dump()
     await db.products.insert_one(doc)
@@ -1333,10 +1440,15 @@ async def create_product(payload: dict, user: dict = Depends(get_current_user)):
 @api.put("/products/{pid}")
 async def update_product(pid: str, payload: dict, user: dict = Depends(get_current_user)):
     payload.pop("id", None)
+    payload.pop("photo", None)
     if "photo_url" in payload:
-        if validate_product_photo_url(payload["photo_url"]):
-            payload["photo"] = None
-    await db.products.update_one({"id": pid}, {"$set": payload})
+        validate_product_photo_url(payload["photo_url"])
+    result = await db.products.update_one(
+        {"id": pid},
+        {"$set": payload, "$unset": {"photo": ""}},
+    )
+    if result.matched_count == 0:
+        raise HTTPException(404, "Produto não encontrado")
     return await db.products.find_one({"id": pid}, {"_id": 0})
 
 @api.delete("/products/{pid}")
@@ -2411,13 +2523,18 @@ async def list_commissions(user: dict = Depends(get_current_user)):
 @api.put("/commissions/{cid}")
 async def update_commission(cid: str, payload: dict, user: dict = Depends(get_current_user)):
     payload.pop("id", None)
+    for field in ("paid", "paid_at", "paid_by"):
+        payload.pop(field, None)
     await db.commissions.update_one({"id": cid}, {"$set": payload})
     return await db.commissions.find_one({"id": cid}, {"_id": 0})
 
 @api.post("/commissions/mark_paid")
-async def mark_paid(payload: dict, user: dict = Depends(get_current_user)):
+async def mark_paid(payload: dict, user: dict = Depends(require_admin)):
     ids = payload.get("ids", [])
-    await db.commissions.update_many({"id": {"$in": ids}}, {"$set": {"paid": True}})
+    await db.commissions.update_many(
+        {"id": {"$in": ids}},
+        {"$set": {"paid": True, "paid_at": now_iso(), "paid_by": user["id"]}},
+    )
     return {"ok": True}
 
 # ---------- Settings ----------
@@ -3131,6 +3248,27 @@ async def download_day_backup(backup_id: str, user: dict = Depends(require_admin
         headers={"Content-Disposition": f'attachment; filename="{backup["filename"]}"'},
     )
 
+@api.delete("/dashboard/backups/{backup_id}")
+async def delete_day_backup(backup_id: str, user: dict = Depends(require_admin)):
+    backup = await db.backups.find_one({"id": backup_id}, {"_id": 0})
+    if not backup:
+        raise HTTPException(404, "Backup não encontrado")
+    try:
+        gridfs_id = ObjectId(backup["gridfs_id"])
+    except (KeyError, ValueError) as error:
+        raise HTTPException(500, "O registro do backup contém um identificador de arquivo inválido") from error
+
+    try:
+        await AsyncIOMotorGridFSBucket(db).delete(gridfs_id)
+    except NoFile:
+        logger.warning("Arquivo GridFS ausente para backup %s; removendo o registro órfão.", backup_id)
+    await db.backups.delete_one({"id": backup_id})
+    await db.day_closures.update_many(
+        {"backup_id": backup_id},
+        {"$unset": {"backup_id": ""}},
+    )
+    return {"deleted": True}
+
 def _read_backup_archive(backup_file) -> dict:
     max_uncompressed_size = 512 * 1024 * 1024
     try:
@@ -3539,6 +3677,12 @@ async def _integration_background_worker():
 async def startup():
     if "offline_idempotency" in await db.list_collection_names():
         await db.offline_idempotency.drop()
+    photo_cleanup = await db.products.update_many(
+        {"photo": {"$exists": True}},
+        {"$unset": {"photo": ""}},
+    )
+    if photo_cleanup.modified_count:
+        logger.info("Removed %s legacy product photo(s) from MongoDB.", photo_cleanup.modified_count)
     # Seed size grids
     if await db.size_grids.count_documents({}) == 0:
         await db.size_grids.insert_many([

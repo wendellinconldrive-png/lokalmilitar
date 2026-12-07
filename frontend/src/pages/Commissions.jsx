@@ -6,7 +6,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import CustomerSignaturePad from "@/components/CustomerSignaturePad";
 import CustomerAddressFields from "@/components/CustomerAddressFields";
 import { formatCustomerPhone } from "@/lib/customerFields";
+import { useAuth } from "@/contexts/AuthContext";
 import { getCurrentMonth, inPeriod, periodLabel } from "@/lib/commissionPeriod";
+import { buildCommissionReportRows, summarizeCommissionReport } from "@/pages/commissionReport";
 import useSubmitLock from "@/hooks/useSubmitLock";
 
 const PERIODS = [["hoje", "Hoje"], ["semana", "Semana"], ["mes", "Mês"], ["todos", "Todos"]];
@@ -41,6 +43,7 @@ function VendorsPanel({ vendors, onEdit, onDelete }) {
 }
 
 export default function Commissions() {
+  const { user } = useAuth();
   const [rows, setRows] = useState([]);
   const [orders, setOrders] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -131,15 +134,28 @@ export default function Commissions() {
       }];
     });
   }, [stockMovements, orderById, period, selectedMonth, vendor]);
-  const shown = rows.filter((r) => (vendor === "ALL" || r.vendor_name === vendor) && inPeriod(r.created_at, period, selectedMonth)
-    && (paidF === "all" || (paidF === "paid" ? r.paid : !r.paid)));
+  const shown = useMemo(() => rows.filter((r) => (vendor === "ALL" || r.vendor_name === vendor) && inPeriod(r.created_at, period, selectedMonth)
+    && (paidF === "all" || (paidF === "paid" ? r.paid : !r.paid))), [rows, vendor, period, selectedMonth, paidF]);
+  const commissionReportRows = useMemo(
+    () => buildCommissionReportRows(shown, orders, stockMovements),
+    [shown, orders, stockMovements],
+  );
+  const commissionReportSummary = useMemo(
+    () => summarizeCommissionReport(commissionReportRows),
+    [commissionReportRows],
+  );
   const pending = shown.filter((r) => !r.paid);
   const total = shown.reduce((s, r) => s + r.amount, 0);
   const items = shown.reduce((s, r) => s + r.items_count, 0);
 
   const pay = () => withSubmitLock("mark-paid", async () => {
-    await api.post("/commissions/mark_paid", { ids: pending.map((r) => r.id) });
-    toast.success("Comissões marcadas como pagas"); load();
+    try {
+      await api.post("/commissions/mark_paid", { ids: pending.map((r) => r.id) });
+      toast.success("Comissões marcadas como pagas");
+      load();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível registrar o pagamento");
+    }
   });
   const tableRows = shown.map((r) => [r.order_number, formatDateShort(r.created_at), r.vendor_name || "", orderById[r.order_id]?.customer_name || "", orderById[r.order_id]?.status || "", r.items_count, r.amount, r.paid ? "PAGA" : "PENDENTE"]);
   const movementRows = reportStockMovements.map((movement) => [
@@ -174,14 +190,63 @@ export default function Commissions() {
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     })[character]);
     const reportPeriod = periodLabel(period, selectedMonth);
-    w.document.write(`<html><head><title>Comissões</title><style>body{font-family:Arial;padding:20px}h1{color:#4B5320;font-size:18px}table{width:100%;border-collapse:collapse}th{background:#111;color:#D9C9A0}th,td{border:1px solid #444;padding:4px;font-size:11px;text-align:left}</style></head><body>
-      <h1>LOKAL MILITAR — Relatório de Comissões</h1><div style="font-size:12px">Vendedor: ${escapeHtml(vendor === "ALL" ? "Todos" : vendor)} · Período: ${escapeHtml(reportPeriod)}</div>
-      <table><thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Status</th><th>Itens</th><th>Comissão</th><th>Situação</th></tr></thead>
-      <tbody>${tableRows.map((r) => `<tr>${r.map((v, i) => `<td>${escapeHtml(i === 6 ? formatBRL(v) : v)}</td>`).join("")}</tr>`).join("")}</tbody></table>
-      <h3 style="text-align:right">Itens: ${items} · Total: ${formatBRL(total)} · Pendente: ${formatBRL(pending.reduce((s, r) => s + r.amount, 0))}</h3>
-      <h2>Movimentações de estoque vinculadas a pedidos (devoluções reduzem as unidades comissionáveis)</h2>
+    const indicatorRows = [
+      ["Pedidos analisados", commissionReportSummary.ordersAnalyzed],
+      ["Unidades vendidas", commissionReportSummary.soldUnits],
+      ["Meias excluídas", commissionReportSummary.excludedSockUnits],
+      ["Unidades elegíveis", commissionReportSummary.eligibleUnits],
+      ["Unidades devolvidas descontadas", commissionReportSummary.discountedReturnUnits],
+      ["Pedidos sem comissão", commissionReportSummary.zeroCommissionOrders],
+      ["Unidades comissionáveis", commissionReportSummary.commissionableUnits],
+      ["Total de comissões", formatBRL(commissionReportSummary.commissionTotal)],
+    ];
+    const detailRows = commissionReportRows.map(({
+      commission,
+      order,
+      soldUnits,
+      excludedSockUnits,
+      eligibleUnits,
+      discountedReturnUnits,
+      commissionableUnits,
+    }) => [
+      commission.order_number,
+      formatDateShort(commission.created_at),
+      commission.vendor_name || "",
+      order?.customer_name || "",
+      soldUnits,
+      excludedSockUnits,
+      eligibleUnits,
+      discountedReturnUnits,
+      commissionableUnits,
+      formatBRL(commission.amount),
+      commission.paid ? "PAGA" : "PENDENTE",
+    ]);
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Relatório de Comissões</title>
+      <style>
+        @page{size:A4 landscape;margin:12mm}
+        body{font-family:Arial,sans-serif;color:#222;font-size:10px}
+        h1{color:#4B5320;font-size:19px;margin:0 0 5px}
+        h2{color:#4B5320;font-size:14px;margin:18px 0 7px}
+        .meta{font-size:11px;margin-bottom:12px}
+        .summary{width:auto;margin:8px 0 16px}
+        table{width:100%;border-collapse:collapse}
+        th{background:#263653;color:#fff}
+        th,td{border:1px solid #999;padding:5px;text-align:left}
+        thead{display:table-header-group}
+        tr{break-inside:avoid}
+        .amount{text-align:right;white-space:nowrap}
+        .note{font-size:9px;color:#555;margin:5px 0 8px}
+      </style></head><body>
+      <h1>LOKAL MILITAR — Relatório de Comissões</h1>
+      <div class="meta">Vendedor: <strong>${escapeHtml(vendor === "ALL" ? "Todos" : vendor)}</strong> · Período: <strong>${escapeHtml(reportPeriod)}</strong></div>
+      <table class="summary"><tbody>${indicatorRows.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>
+      <h2>Detalhamento por pedido</h2>
+      <div class="note">Meias identificadas pelo nome do produto são excluídas das unidades elegíveis. Devoluções são descontadas quando há movimentação de entrada vinculada ao pedido.</div>
+      <table><thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Vendidas</th><th>Meias</th><th>Elegíveis</th><th>Devolvidas</th><th>Comissionáveis</th><th>Comissão</th><th>Situação</th></tr></thead>
+      <tbody>${detailRows.map((row) => `<tr>${row.map((value, index) => `<td${index === 9 ? ' class="amount"' : ""}>${escapeHtml(value)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="11">Nenhuma comissão encontrada neste período.</td></tr>'}</tbody></table>
+      <h2>Movimentações de estoque vinculadas a pedidos</h2>
       <table><thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Produto</th><th>Tamanho</th><th>Movimento</th><th>Quantidade</th><th>Tipo</th><th>Motivo</th></tr></thead>
-      <tbody>${movementRows.map((r) => `<tr>${r.map((value) => `<td>${escapeHtml(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>
+      <tbody>${movementRows.map((r) => `<tr>${r.map((value) => `<td>${escapeHtml(value)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="10">Nenhuma movimentação vinculada.</td></tr>'}</tbody></table>
       <script>window.onload=()=>window.print()</script></body></html>`);
     w.document.close();
   };
@@ -194,9 +259,11 @@ export default function Commissions() {
           <button className="lm-btn lm-btn-olive" onClick={openNewVendor} data-testid="vendor-new"><UserPlus size={15} />Cadastrar funcionário</button>
           <button className="lm-btn lm-btn-outline" onClick={exportExcel} data-testid="com-excel"><FileSpreadsheet size={15} />Excel</button>
           <button className="lm-btn lm-btn-dark" onClick={printReport} data-testid="com-print"><Printer size={15} />Imprimir relatório de comissão</button>
-          <button className="lm-btn lm-btn-gold" disabled={!pending.length || isPending("mark-paid")} onClick={pay} data-testid="com-pay">
-            <CircleCheck size={15} />{isPending("mark-paid") ? "Salvando..." : "Marcar como pago"}
-          </button>
+          {user?.role === "admin" && (
+            <button className="lm-btn lm-btn-gold" disabled={!pending.length || isPending("mark-paid")} onClick={pay} data-testid="com-pay">
+              <CircleCheck size={15} />{isPending("mark-paid") ? "Salvando..." : "Marcar como pago"}
+            </button>
+          )}
         </div>
       </div>
 

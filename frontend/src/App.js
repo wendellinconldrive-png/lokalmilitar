@@ -10,6 +10,7 @@ import Products from "@/pages/Products";
 import Stock from "@/pages/Stock";
 import Orders from "@/pages/Orders";
 import Commissions from "@/pages/Commissions";
+import ExpensePayments from "@/pages/ExpensePayments";
 import Settings from "@/pages/Settings";
 import { Customers, Categories, Suppliers, Vehicles, Insumos, Viagens, Manutencao } from "@/pages/SimplePages";
 
@@ -51,6 +52,7 @@ function App() {
             <Route path="/fornecedores" element={<Suppliers />} />
             <Route path="/veiculos" element={<Vehicles />} />
             <Route path="/comissoes" element={<Commissions />} />
+            <Route path="/gastos-pagamentos" element={<ExpensePayments />} />
             <Route path="/insumos" element={<Insumos />} />
             <Route path="/viagens" element={<Viagens />} />
             <Route path="/manutencao" element={<Manutencao />} />

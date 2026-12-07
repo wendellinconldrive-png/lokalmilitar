@@ -23,6 +23,7 @@ const items = [
   { to: "/fornecedores", label: "Fornecedores", icon: Truck },
   { to: "/veiculos", label: "Veículos", icon: Car },
   { to: "/comissoes", label: "Comissões", icon: DollarSign },
+  { to: "/gastos-pagamentos", label: "Gastos & Pagamentos", icon: DollarSign, adminOnly: true },
   { to: "/insumos", label: "Insumos", icon: Package },
   { to: "/viagens", label: "Viagens & Rotas", icon: Fuel },
   { to: "/manutencao", label: "Manutenção Veículo", icon: Wrench },
@@ -354,7 +355,7 @@ export default function AppLayout() {
           <BrandMark align="center" compact />
         </div>
         <nav className="py-2">
-          {items.map((it) => (
+          {items.filter((it) => !it.adminOnly || user?.role === "admin").map((it) => (
             <NavLink key={it.to} to={it.to} end={it.end}
               onClick={()=>setOpen(false)}
               className={({ isActive }) =>

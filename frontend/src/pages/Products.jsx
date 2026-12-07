@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import useSubmitLock from "@/hooks/useSubmitLock";
 import { getMountableQuantity, getMountableSizes } from "@/lib/mountableProducts";
 
-const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo: "", photo_url: "" };
+const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
 const productForEditing = (product) => {
   const copy = JSON.parse(JSON.stringify(product));
@@ -29,46 +29,9 @@ const SizeChips = ({ sizes }) => (
 );
 
 function ProductThumbnail({ product }) {
-  const imageRef = React.useRef(null);
-  const [uploadedPhoto, setUploadedPhoto] = useState("");
-
-  useEffect(() => {
-    if (product.photo_url) return undefined;
-    if (!imageRef.current) return undefined;
-    let active = true;
-    const loadPhoto = async () => {
-      try {
-        const { data } = await api.get(`/products/${product.id}/photo`);
-        if (active) setUploadedPhoto(data.photo);
-      } catch (error) {
-        if (active && error.response?.status !== 404) {
-          console.error(`Não foi possível carregar a foto do produto ${product.id}.`, error);
-        }
-      }
-    };
-
-    if (!("IntersectionObserver" in window)) {
-      loadPhoto();
-      return () => { active = false; };
-    }
-
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        loadPhoto();
-      }
-    }, { rootMargin: "100px" });
-    observer.observe(imageRef.current);
-    return () => {
-      active = false;
-      observer.disconnect();
-    };
-  }, [product.id, product.photo_url]);
-
-  const photo = product.photo_url || uploadedPhoto;
   return (
-    <div ref={imageRef} className="w-11 h-11 rounded bg-[#E8E2D5] flex items-center justify-center overflow-hidden">
-      {photo ? <img src={photo} alt={product.name} className="w-full h-full object-cover" /> : <ImageIcon size={18} className="text-neutral-500" />}
+    <div className="w-11 h-11 rounded bg-[#E8E2D5] flex items-center justify-center overflow-hidden">
+      {product.photo_url ? <img src={product.photo_url} alt={product.name} className="w-full h-full object-cover" /> : <ImageIcon size={18} className="text-neutral-500" />}
     </div>
   );
 }
@@ -244,7 +207,6 @@ export default function Products() {
     }
   };
   const remove = async (id) => { if (!window.confirm("Excluir produto?")) return; await api.delete(`/products/${id}`); toast.success("Removido"); load(); };
-  const onPhoto = (f) => { if (!f) return; const r = new FileReader(); r.onload = () => setEditing((e) => ({ ...e, photo: r.result, photo_url: "" })); r.readAsDataURL(f); };
   const setSize = (i, patch) => setEditing((e) => { const sz = [...e.sizes]; sz[i] = { ...sz[i], ...patch }; return { ...e, sizes: sz }; });
   const addSize = (size = "") => setEditing((e) => (e.sizes.some((s) => s.size === size && size) ? e : { ...e, sizes: [...e.sizes, { size, stock: 0, stock_min: Number(e.stock_min || 0) }] }));
   const toggleMountableFilter = () => {
@@ -383,36 +345,16 @@ export default function Products() {
             <div className="space-y-4 mt-4">
               <div className="flex items-center gap-4">
                 <div className="w-20 h-20 rounded bg-[#E8E2D5] flex items-center justify-center overflow-hidden">
-                  {editing.photo_url || editing.photo ? <img src={editing.photo_url || editing.photo} alt="" className="w-full h-full object-cover" /> : <ImageIcon className="text-neutral-500" />}
-                </div>
-                <div className="flex flex-col items-start gap-2">
-                  <label className="lm-btn lm-btn-outline cursor-pointer">
-                    Enviar foto
-                    <input
-                      type="file"
-                      accept="image/*"
-                      hidden
-                      onChange={(event) => {
-                        onPhoto(event.target.files?.[0]);
-                        event.target.value = "";
-                      }}
-                      data-testid="p-photo"
-                    />
-                  </label>
-                  {(editing.photo || editing.photo_url) && <button type="button" className="text-xs text-red-700 underline" onClick={() => setEditing({ ...editing, photo: "", photo_url: "" })} data-testid="p-remove-photo">Remover foto</button>}
+                  {editing.photo_url ? <img src={editing.photo_url} alt="" className="w-full h-full object-cover" /> : <ImageIcon className="text-neutral-500" />}
                 </div>
               </div>
-              <Field label="Ou cole o link público da imagem">
+              <Field label="URL pública da imagem">
                 <input
                   type="url"
                   className="lm-input"
                   placeholder="https://exemplo.com/foto-do-produto.jpg"
                   value={editing.photo_url || ""}
-                  onChange={(event) => setEditing({
-                    ...editing,
-                    photo_url: event.target.value,
-                    ...(event.target.value ? { photo: "" } : {}),
-                  })}
+                  onChange={(event) => setEditing({ ...editing, photo_url: event.target.value })}
                   data-testid="p-photo-url"
                 />
               </Field>

@@ -5,6 +5,8 @@ import io
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+from gridfs import GridFS
+from pymongo import MongoClient
 import pytest
 import requests
 
@@ -75,6 +77,36 @@ class TestBackupRestore:
         )
         assert response.status_code == 400
 
+    def test_delete_backup_removes_gridfs_file_and_metadata(self, admin):
+        backup_id = str(uuid.uuid4())
+        closure_year = 2100 + int(uuid.uuid4().hex[:4], 16) % 7899
+        closure_date = f"{closure_year}-01-01"
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            gridfs_id = GridFS(database).put(b"old backup", filename="old-backup.zip")
+            database.backups.insert_one({
+                "id": backup_id,
+                "day": "2026-01-01",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "filename": "old-backup.zip",
+                "gridfs_id": str(gridfs_id),
+                "size_bytes": 10,
+            })
+            database.day_closures.insert_one({
+                "date": closure_date,
+                "backup_id": backup_id,
+            })
+
+        response = admin.delete(f"{BASE_URL}/api/dashboard/backups/{backup_id}")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"deleted": True}
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            assert database.backups.find_one({"id": backup_id}) is None
+            assert not GridFS(database).exists(gridfs_id)
+            assert database.day_closures.find_one({"backup_id": backup_id}) is None
+            database.day_closures.delete_one({"date": closure_date})
+
 
 # --- Users / vendedor RBAC ---
 class TestUsers:
@@ -99,14 +131,14 @@ class TestUsers:
 
 # --- Products ---
 class TestProducts:
-    def test_product_list_omits_photos_and_detail_includes_them(self, admin):
-        photo = "data:image/png;base64,Zm9v"
+    def test_products_store_only_public_photo_urls(self, admin):
+        legacy_photo = "data:image/png;base64,Zm9v"
         photo_url = "https://images.example.com/product.jpg"
         product = _prod(
             admin,
             "TEST_Produto com foto",
             [{"size": "M", "stock": 1}],
-            photo=photo,
+            photo=legacy_photo,
             photo_url=photo_url,
         )
 
@@ -118,11 +150,24 @@ class TestProducts:
 
         detail = admin.get(f"{BASE_URL}/api/products/{product['id']}")
         assert detail.status_code == 200
-        assert detail.json()["photo"] == photo
+        assert "photo" not in detail.json()
+        assert detail.json()["photo_url"] == photo_url
 
-        image = admin.get(f"{BASE_URL}/api/products/{product['id']}/photo")
-        assert image.status_code == 200
-        assert image.json()["photo"] == photo
+        legacy_image_route = admin.get(f"{BASE_URL}/api/products/{product['id']}/photo")
+        assert legacy_image_route.status_code == 404
+
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            client[os.environ["DB_NAME"]].products.update_one(
+                {"id": product["id"]},
+                {"$set": {"photo": legacy_photo}},
+            )
+        updated = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"photo": legacy_photo, "price": 125},
+        )
+        assert updated.status_code == 200, updated.text
+        assert "photo" not in updated.json()
+        assert updated.json()["photo_url"] == photo_url
 
     def test_product_photo_url_must_be_http_or_https(self, admin):
         response = admin.post(
@@ -1424,6 +1469,89 @@ def test_crud(admin, coll, payload):
     d = admin.delete(f"{BASE_URL}/api/{coll}/{i}")
     assert d.json()["deleted"] == 1
     assert admin.get(f"{BASE_URL}/api/{coll}/{i}").status_code == 404
+
+
+def test_financial_payments_include_expenses_and_commissions_and_update_status(admin):
+    expense_id = str(uuid.uuid4())
+    commission_id = str(uuid.uuid4())
+    created_at = "2026-03-01T12:00:00+00:00"
+    with MongoClient(os.environ["MONGO_URL"]) as client:
+        database = client[os.environ["DB_NAME"]]
+        database.expenses.insert_one({
+            "id": expense_id,
+            "type": "VIAGEM",
+            "description": "TEST_Pagamento viagem",
+            "date": created_at,
+            "amount": 10,
+            "fuel_cost": 20,
+            "toll_cost": 5,
+            "daily_allowance": 15,
+            "route": "TEST-RJ-SP",
+            "paid": False,
+        })
+        database.commissions.insert_one({
+            "id": commission_id,
+            "order_id": str(uuid.uuid4()),
+            "order_number": 999999,
+            "vendor_name": "TEST_Vendedor",
+            "amount": 8,
+            "paid": False,
+            "created_at": created_at,
+        })
+
+    try:
+        response = admin.get(f"{BASE_URL}/api/finance/payments")
+        assert response.status_code == 200, response.text
+        payments_by_id = {payment["id"]: payment for payment in response.json()}
+        assert payments_by_id[expense_id]["amount"] == 50
+        assert payments_by_id[expense_id]["type"] == "VIAGEM"
+        assert payments_by_id[commission_id]["type"] == "COMISSAO"
+        assert payments_by_id[commission_id]["amount"] == 8
+
+        legacy_update = admin.put(
+            f"{BASE_URL}/api/commissions/{commission_id}",
+            json={"paid": True},
+        )
+        assert legacy_update.status_code == 200, legacy_update.text
+        assert legacy_update.json()["paid"] is False
+
+        updated = admin.post(
+            f"{BASE_URL}/api/finance/payments/status",
+            json={"expense_ids": [expense_id], "commission_ids": [commission_id], "paid": True},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["updated"] == {"expenses": 1, "commissions": 1}
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            assert database.expenses.find_one({"id": expense_id})["paid"] is True
+            assert database.expenses.find_one({"id": expense_id})["paid_at"]
+            assert database.commissions.find_one({"id": commission_id})["paid"] is True
+
+        reopened = admin.post(
+            f"{BASE_URL}/api/finance/payments/status",
+            json={"expense_ids": [expense_id], "commission_ids": [commission_id], "paid": False},
+        )
+        assert reopened.status_code == 200, reopened.text
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            expense = database.expenses.find_one({"id": expense_id})
+            commission = database.commissions.find_one({"id": commission_id})
+            assert expense["paid"] is False and "paid_at" not in expense
+            assert commission["paid"] is False and "paid_at" not in commission
+
+        legacy_paid = admin.post(
+            f"{BASE_URL}/api/commissions/mark_paid",
+            json={"ids": [commission_id]},
+        )
+        assert legacy_paid.status_code == 200, legacy_paid.text
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            commission = client[os.environ["DB_NAME"]].commissions.find_one({"id": commission_id})
+            assert commission["paid"] is True and commission["paid_at"]
+    finally:
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            database.expenses.delete_one({"id": expense_id})
+            database.commissions.delete_one({"id": commission_id})
 
 
 # --- Settings & dashboard ---

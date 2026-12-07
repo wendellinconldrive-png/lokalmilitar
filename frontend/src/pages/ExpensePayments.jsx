@@ -1,0 +1,280 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { api, formatBRL, formatDateShort } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { toast } from "sonner";
+import { CheckCircle, FileSpreadsheet, Printer, RotateCcw } from "lucide-react";
+import { summarizePayments } from "@/pages/expensePayments";
+
+const TYPE_LABELS = {
+  INSUMO: "Insumo",
+  VIAGEM: "Viagem",
+  MANUTENCAO: "Manutenção",
+  COMISSAO: "Comissão",
+};
+
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+})[character]);
+
+export default function ExpensePayments() {
+  const { user } = useAuth();
+  const [rows, setRows] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedMonth, setSelectedMonth] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [paymentsResponse, suppliersResponse] = await Promise.all([
+        api.get("/finance/payments"),
+        api.get("/suppliers"),
+      ]);
+      setRows(paymentsResponse.data);
+      setSuppliers(suppliersResponse.data);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível carregar os gastos");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const supplierById = useMemo(
+    () => Object.fromEntries(suppliers.map((supplier) => [supplier.id, supplier.name])),
+    [suppliers],
+  );
+  const visibleRows = useMemo(() => rows.filter((row) => (
+    (typeFilter === "all" || row.type === typeFilter)
+    && (statusFilter === "all" || (statusFilter === "paid" ? row.paid : !row.paid))
+    && (!selectedMonth || String(row.date || "").slice(0, 7) === selectedMonth)
+  )), [rows, typeFilter, statusFilter, selectedMonth]);
+  const totals = useMemo(() => summarizePayments(visibleRows), [visibleRows]);
+  const selectedRows = visibleRows.filter((row) => selectedIds.includes(`${row.source}:${row.id}`));
+  const allVisibleSelected = visibleRows.length > 0 && selectedRows.length === visibleRows.length;
+
+  const setVisibleSelection = (checked) => {
+    const visibleKeys = new Set(visibleRows.map((row) => `${row.source}:${row.id}`));
+    setSelectedIds((current) => [
+      ...current.filter((id) => !visibleKeys.has(id)),
+      ...(checked ? [...visibleKeys] : []),
+    ]);
+  };
+
+  const updatePaymentStatus = async (paid) => {
+    if (!selectedRows.length || saving) return;
+    const total = selectedRows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+    const action = paid ? "Marcar como pago" : "Reabrir como pendente";
+    if (!window.confirm(`${action} ${selectedRows.length} lançamento(s), totalizando ${formatBRL(total)}?`)) return;
+
+    setSaving(true);
+    try {
+      const expenseIds = selectedRows.filter((row) => row.source === "expense").map((row) => row.id);
+      const commissionIds = selectedRows.filter((row) => row.source === "commission").map((row) => row.id);
+      const { data } = await api.post("/finance/payments/status", {
+        expense_ids: expenseIds,
+        commission_ids: commissionIds,
+        paid,
+      });
+      const updatedCount = data.updated.expenses + data.updated.commissions;
+      if (updatedCount !== selectedRows.length) {
+        toast.warning(`${updatedCount} de ${selectedRows.length} lançamento(s) foram atualizados; a lista será recarregada.`);
+      } else {
+        toast.success(paid ? "Pagamentos registrados" : "Pagamentos reabertos como pendentes");
+      }
+      setSelectedIds([]);
+      await load();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível atualizar os pagamentos");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const exportCsv = () => {
+    const table = [
+      ["Data", "Categoria", "Descrição", "Fornecedor/Vendedor/Veículo", "Detalhes", "Valor", "Situação"],
+      ...visibleRows.map((row) => [
+        formatDateShort(row.date),
+        TYPE_LABELS[row.type] || row.type,
+        row.description,
+        supplierById[row.third_party] || row.third_party,
+        row.details,
+        row.amount,
+        row.paid ? "PAGO" : "PENDENTE",
+      ]),
+    ];
+    const csv = table.map((line) => line.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "gastos-e-pagamentos.csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const printReport = () => {
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      toast.error("Permita pop-ups para gerar o relatório");
+      return;
+    }
+    const rowsHtml = visibleRows.map((row) => `<tr>
+      <td>${escapeHtml(formatDateShort(row.date))}</td>
+      <td>${escapeHtml(TYPE_LABELS[row.type] || row.type)}</td>
+      <td>${escapeHtml(row.description)}</td>
+      <td>${escapeHtml(supplierById[row.third_party] || row.third_party)}</td>
+      <td>${escapeHtml(row.details)}</td>
+      <td class="amount">${escapeHtml(formatBRL(row.amount))}</td>
+      <td>${row.paid ? "PAGO" : "PENDENTE"}</td>
+    </tr>`).join("");
+    printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Gastos e pagamentos</title>
+      <style>
+        @page{size:A4 landscape;margin:12mm}
+        body{font:11px Arial,sans-serif;color:#222}
+        h1{font-size:19px;color:#354017;margin:0 0 6px}
+        .meta{margin-bottom:16px}
+        .summary{display:flex;gap:12px;margin:12px 0}
+        .summary div{border:1px solid #999;padding:8px;min-width:150px}
+        table{width:100%;border-collapse:collapse}
+        th,td{border:1px solid #aaa;padding:6px;text-align:left}
+        th{background:#263653;color:#fff}
+        .amount{text-align:right;white-space:nowrap}
+        tr{break-inside:avoid}
+        thead{display:table-header-group}
+      </style></head><body>
+      <h1>LOKAL MILITAR — Gastos e pagamentos</h1>
+      <div class="meta">Gerado em ${escapeHtml(new Date().toLocaleString("pt-BR"))} · ${escapeHtml(typeFilter === "all" ? "Todas as categorias" : TYPE_LABELS[typeFilter])} · ${escapeHtml(statusFilter === "all" ? "Pagos e pendentes" : statusFilter === "paid" ? "Pagos" : "Pendentes")}${selectedMonth ? ` · ${escapeHtml(selectedMonth)}` : ""}</div>
+      <div class="summary">
+        <div>Total: <strong>${escapeHtml(formatBRL(totals.total))}</strong></div>
+        <div>Pago: <strong>${escapeHtml(formatBRL(totals.paid))}</strong></div>
+        <div>Pendente: <strong>${escapeHtml(formatBRL(totals.pending))}</strong></div>
+      </div>
+      <table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Fornecedor/Vendedor/Veículo</th><th>Detalhes</th><th>Valor</th><th>Situação</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="7">Nenhum gasto encontrado.</td></tr>'}</tbody></table>
+      </body></html>`);
+    printWindow.document.close();
+    printWindow.setTimeout(() => printWindow.print(), 250);
+  };
+
+  if (user?.role !== "admin") {
+    return <div className="lokal-panel p-4" role="alert">Somente administradores podem consultar e fechar pagamentos.</div>;
+  }
+
+  return (
+    <div data-testid="expense-payments-page">
+      <div className="lm-page-head flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1>Gastos & Pagamentos</h1>
+          <p>Consulte despesas e comissões, confira o que está em aberto e registre os pagamentos.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button className="lm-btn lm-btn-outline" onClick={exportCsv} disabled={!visibleRows.length} data-testid="payments-csv">
+            <FileSpreadsheet size={15} />Exportar CSV
+          </button>
+          <button className="lm-btn lm-btn-dark" onClick={printReport} data-testid="payments-print">
+            <Printer size={15} />Imprimir relatório
+          </button>
+        </div>
+      </div>
+
+      <section className="grid gap-3 sm:grid-cols-3 my-4" aria-label="Resumo de pagamentos">
+        {[
+          ["Total filtrado", totals.total],
+          ["Pago", totals.paid],
+          ["Pendente", totals.pending],
+        ].map(([label, amount]) => (
+          <div className="lokal-panel p-4" key={label}>
+            <div className="text-xs text-neutral-500">{label}</div>
+            <div className="font-head text-2xl font-bold">{formatBRL(amount)}</div>
+          </div>
+        ))}
+      </section>
+
+      <section className="lokal-panel p-3 mb-3 flex flex-wrap items-end gap-3" data-testid="payments-filters">
+        <label className="text-xs">
+          Categoria
+          <select className="lm-input mt-1" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} data-testid="payments-type-filter">
+            <option value="all">Todas</option>
+            {Object.entries(TYPE_LABELS).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+          </select>
+        </label>
+        <label className="text-xs">
+          Situação
+          <select className="lm-input mt-1" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} data-testid="payments-status-filter">
+            <option value="all">Pagos e pendentes</option>
+            <option value="pending">Somente pendentes</option>
+            <option value="paid">Somente pagos</option>
+          </select>
+        </label>
+        <label className="text-xs">
+          Mês
+          <input type="month" className="lm-input mt-1" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)} data-testid="payments-month-filter" />
+        </label>
+        <button className="lm-btn lm-btn-olive" onClick={() => updatePaymentStatus(true)} disabled={!selectedRows.length || saving} data-testid="payments-mark-paid">
+          <CheckCircle size={14} />{saving ? "Salvando..." : `Marcar pagos (${selectedRows.length})`}
+        </button>
+        <button className="lm-btn lm-btn-outline" onClick={() => updatePaymentStatus(false)} disabled={!selectedRows.length || saving} data-testid="payments-mark-pending">
+          <RotateCcw size={14} />Marcar pendentes
+        </button>
+      </section>
+
+      <div className="lm-table-wrap overflow-x-auto">
+        <table className="lm-table">
+          <thead>
+            <tr>
+              <th><input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={(event) => setVisibleSelection(event.target.checked)}
+                aria-label="Selecionar todos os gastos visíveis"
+                data-testid="payments-select-all"
+              /></th>
+              <th>Data</th><th>Categoria</th><th>Descrição</th><th>Fornecedor / vendedor / veículo</th>
+              <th>Detalhes</th><th>Valor total</th><th>Situação</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.map((row) => {
+              const key = `${row.source}:${row.id}`;
+              return (
+                <tr key={key}>
+                  <td><input
+                    type="checkbox"
+                    checked={selectedIds.includes(key)}
+                    onChange={(event) => setSelectedIds((current) => event.target.checked
+                      ? [...current, key]
+                      : current.filter((id) => id !== key))}
+                    aria-label={`Selecionar ${row.description}`}
+                    data-testid={`payment-select-${row.source}-${row.id}`}
+                  /></td>
+                  <td>{formatDateShort(row.date)}</td>
+                  <td>{TYPE_LABELS[row.type] || row.type}</td>
+                  <td>{row.description}</td>
+                  <td>{supplierById[row.third_party] || row.third_party || "—"}</td>
+                  <td>{row.details || "—"}</td>
+                  <td className="font-semibold whitespace-nowrap">{formatBRL(row.amount)}</td>
+                  <td><span className={`badge ${row.paid ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
+                    {row.paid ? `Pago${row.paid_at ? ` · ${formatDateShort(row.paid_at)}` : ""}` : "Pendente"}
+                  </span></td>
+                </tr>
+              );
+            })}
+            {!loading && visibleRows.length === 0 && <tr><td colSpan={8} className="text-center text-neutral-600 py-8">Nenhum gasto encontrado neste filtro.</td></tr>}
+            {loading && <tr><td colSpan={8} className="text-center text-neutral-600 py-8">Carregando gastos...</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className="text-xs text-neutral-500 mt-2">{visibleRows.length} lançamento(s) no filtro atual. Selecione linhas para atualizar o status de pagamento.</div>
+    </div>
+  );
+}

@@ -496,6 +496,17 @@ export default function Settings() {
     }
   };
 
+  const deleteBackup = async (backup) => {
+    if (!window.confirm(`Excluir permanentemente o backup "${backup.filename}" do MongoDB? Esta ação não pode ser desfeita.`)) return;
+    try {
+      await api.delete(`/dashboard/backups/${backup.id}`);
+      setDayBackups((current) => current.filter((item) => item.id !== backup.id));
+      toast.success("Backup antigo removido do MongoDB");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível excluir o backup");
+    }
+  };
+
   const selectBackupDirectory = async () => {
     try {
       setBackupDirectoryName(await chooseBackupDirectory());
@@ -960,14 +971,24 @@ export default function Settings() {
         </div>
         {dayBackups.length ? (
           <>
-            <p className="text-xs text-neutral-500">Backups antigos permanecem no servidor mesmo após o download. Os novos não serão gravados no MongoDB.</p>
+            <p className="text-xs text-neutral-500">Backups antigos permanecem no servidor mesmo após o download. Exclua-os daqui para remover também os arquivos GridFS; os novos não são gravados no MongoDB.</p>
             <div className="space-y-2">
               {dayBackups.map((backup) => (
                 <div key={backup.id} className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
                   <span className="text-sm">{backup.day.split("-").reverse().join("/")} · {new Date(backup.created_at).toLocaleString("pt-BR")} · {(Number(backup.size_bytes || 0) / 1024 / 1024).toFixed(2)} MB</span>
-                  <button className="lm-btn lm-btn-dark" onClick={() => downloadBackup(backup)} data-testid={`download-backup-${backup.id}`}>
-                    <Download size={14} />Salvar antigo no PC
-                  </button>
+                  <div className="flex gap-2">
+                    <button className="lm-btn lm-btn-dark" onClick={() => downloadBackup(backup)} data-testid={`download-backup-${backup.id}`}>
+                      <Download size={14} />Salvar antigo no PC
+                    </button>
+                    <button
+                      className="lm-btn lm-btn-outline text-red-700"
+                      onClick={() => deleteBackup(backup)}
+                      aria-label={`Excluir backup ${backup.filename}`}
+                      data-testid={`delete-backup-${backup.id}`}
+                    >
+                      <Trash2 size={14} />Excluir
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
