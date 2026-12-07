@@ -3,8 +3,17 @@ import { api } from "@/lib/api";
 import { enablePushNotifications as enableBrowserPushNotifications } from "@/lib/pushNotifications";
 import { useAuth, DEFAULT_THEME } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw } from "lucide-react";
+import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw, FolderOpen } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import {
+  chooseBackupDirectory,
+  clearBackupDirectory,
+  downloadCurrentBackup,
+  formatBackupDestination,
+  getBackupDirectoryName,
+  saveBackupBlob,
+  supportsBackupDirectoryPicker,
+} from "@/lib/localBackups";
 import {
   DASHBOARD_KPIS,
   DEFAULT_DASHBOARD_PREFERENCES,
@@ -322,6 +331,8 @@ export default function Settings() {
   const [resetMode, setResetMode] = useState("all");
   const [selectedResetGroups, setSelectedResetGroups] = useState([]);
   const [dayBackups, setDayBackups] = useState([]);
+  const [backupDirectoryName, setBackupDirectoryName] = useState("");
+  const [savingLocalBackup, setSavingLocalBackup] = useState(false);
   const [backupFile, setBackupFile] = useState(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [googleCalendar, setGoogleCalendar] = useState(null);
@@ -344,6 +355,9 @@ export default function Settings() {
     .then((response) => setDayBackups(response.data))
     .catch((error) => toast.error(error.response?.data?.detail || "Não foi possível carregar os backups"));
   useEffect(() => {
+    getBackupDirectoryName().then(setBackupDirectoryName).catch((error) => {
+      toast.error(error.message || "Não foi possível consultar a pasta local de backups");
+    });
     api.get("/settings").then((r) => {
       setS(r.data);
       if (r.data.dashboard_preferences) applyDashboardPreferences(r.data.dashboard_preferences);
@@ -475,14 +489,53 @@ export default function Settings() {
   const downloadBackup = async (backup) => {
     try {
       const { data } = await api.get(`/dashboard/backups/${backup.id}`, { responseType: "blob" });
-      const url = URL.createObjectURL(data);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = backup.filename;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const result = await saveBackupBlob(data, backup.filename);
+      toast.success(formatBackupDestination(result));
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível baixar o backup");
+    }
+  };
+
+  const selectBackupDirectory = async () => {
+    try {
+      setBackupDirectoryName(await chooseBackupDirectory());
+      toast.success("Pasta de backup local configurada neste navegador");
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        toast.error(error.message || "Não foi possível configurar a pasta de backup");
+      }
+    }
+  };
+
+  const removeBackupDirectory = async () => {
+    try {
+      await clearBackupDirectory();
+      setBackupDirectoryName("");
+      toast.success("Pasta de backup removida deste navegador");
+    } catch (error) {
+      toast.error(error.message || "Não foi possível remover a pasta de backup");
+    }
+  };
+
+  const saveLocalBackupNow = async () => {
+    setSavingLocalBackup(true);
+    try {
+      const dateParts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(new Date()).reduce((values, part) => {
+        values[part.type] = part.value;
+        return values;
+      }, {});
+      const day = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+      const result = await downloadCurrentBackup(api, day);
+      toast.success(formatBackupDestination(result));
+    } catch (error) {
+      toast.error(error.response?.data?.detail || error.message || "Não foi possível salvar o backup local");
+    } finally {
+      setSavingLocalBackup(false);
     }
   };
 
@@ -491,7 +544,7 @@ export default function Settings() {
       toast.error("Selecione um arquivo ZIP de backup");
       return;
     }
-    if (!window.confirm("A restauração substituirá produtos, pedidos, usuários, configurações e os demais dados pelos dados do backup. Os backups existentes serão preservados e uma cópia preventiva será criada. Deseja continuar?")) return;
+    if (!window.confirm("A restauração substituirá produtos, pedidos, usuários, configurações e os demais dados pelos dados do backup. Antes, será salva uma cópia local do estado atual. Deseja continuar?")) return;
     if (window.prompt('Para confirmar, digite "RESTAURAR":') !== "RESTAURAR") {
       toast.error("Restauração cancelada: confirmação não corresponde");
       return;
@@ -501,8 +554,14 @@ export default function Settings() {
     formData.append("backup_file", backupFile);
     setRestoringBackup(true);
     try {
-      const { data } = await api.post("/dashboard/backups/restore", formData);
-      toast.success(`Backup restaurado. Cópia preventiva criada: ${data.safety_backup_filename}`);
+      const { data: currentBackup } = await api.get("/dashboard/backups/export", { responseType: "blob" });
+      const safetyFilename = `lokal-militar-backup-antes-restauracao-${Date.now()}.zip`;
+      const safetyBackup = await saveBackupBlob(currentBackup, safetyFilename);
+      if (safetyBackup.destination === "downloads" && !window.confirm(
+        "A cópia preventiva foi enviada para o download do navegador. Confirme que ela foi salva no computador antes de continuar com a restauração.",
+      )) return;
+      await api.post("/dashboard/backups/restore", formData);
+      toast.success(`Backup restaurado. Cópia preventiva local: ${safetyFilename}`);
       setBackupFile(null);
       await loadDayBackups();
       window.setTimeout(() => window.location.reload(), 1500);
@@ -873,26 +932,50 @@ export default function Settings() {
 
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="day-backups-settings">
         <div>
-          <h2 className="lokal-stencil text-sm mb-1">Backups dos fechamentos</h2>
-          <p className="text-xs text-neutral-500">Um arquivo ZIP com os dados do sistema é criado ao finalizar cada dia. Os backups são preservados mesmo ao limpar dados operacionais.</p>
+          <h2 className="lokal-stencil text-sm mb-1">Backups locais</h2>
+          <p className="text-xs text-neutral-500">Os novos backups são gerados no fechamento e salvos neste computador, sem serem armazenados no banco. O aplicativo precisa estar aberto no fechamento automático das 19h.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {supportsBackupDirectoryPicker() ? (
+            <button className="lm-btn lm-btn-dark" onClick={selectBackupDirectory} data-testid="choose-backup-directory">
+              <FolderOpen size={14} />{backupDirectoryName ? "Alterar pasta destino" : "Escolher pasta destino"}
+            </button>
+          ) : (
+            <p className="text-sm text-amber-800">Este navegador não permite escolher uma pasta pelo sistema. Os backups serão enviados para a pasta de downloads configurada no navegador.</p>
+          )}
+          {backupDirectoryName && (
+            <>
+              <span className="text-sm">Destino neste navegador: <strong>{backupDirectoryName}</strong></span>
+              <button className="lm-btn lm-btn-outline" onClick={removeBackupDirectory}>Remover pasta</button>
+            </>
+          )}
+          <button
+            className="lm-btn lm-btn-olive"
+            onClick={saveLocalBackupNow}
+            disabled={savingLocalBackup}
+            data-testid="save-local-backup-now"
+          >
+            <Download size={14} />{savingLocalBackup ? "SALVANDO..." : "Salvar backup agora"}
+          </button>
         </div>
         {dayBackups.length ? (
-          <div className="space-y-2">
-            {dayBackups.map((backup) => (
-              <div key={backup.id} className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
-                <span className="text-sm">{backup.day.split("-").reverse().join("/")} · {new Date(backup.created_at).toLocaleString("pt-BR")} · {(Number(backup.size_bytes || 0) / 1024 / 1024).toFixed(2)} MB</span>
-                <button className="lm-btn lm-btn-dark" onClick={() => downloadBackup(backup)} data-testid={`download-backup-${backup.id}`}>
-                  <Download size={14} />Baixar ZIP
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-sm text-neutral-500">Nenhum backup de fechamento registrado.</p>
-        )}
+          <>
+            <p className="text-xs text-neutral-500">Backups antigos permanecem no servidor mesmo após o download. Os novos não serão gravados no MongoDB.</p>
+            <div className="space-y-2">
+              {dayBackups.map((backup) => (
+                <div key={backup.id} className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
+                  <span className="text-sm">{backup.day.split("-").reverse().join("/")} · {new Date(backup.created_at).toLocaleString("pt-BR")} · {(Number(backup.size_bytes || 0) / 1024 / 1024).toFixed(2)} MB</span>
+                  <button className="lm-btn lm-btn-dark" onClick={() => downloadBackup(backup)} data-testid={`download-backup-${backup.id}`}>
+                    <Download size={14} />Salvar antigo no PC
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
         <div className="border-t pt-3 space-y-2" data-testid="restore-backup-section">
           <h3 className="font-head text-sm">Restaurar a partir de um backup</h3>
-          <p className="text-xs text-red-800">Esta ação substitui produtos, pedidos, usuários, configurações e os demais dados pelos dados do arquivo ZIP. Faça a restauração apenas com um backup deste sistema; os backups já salvos serão preservados e uma cópia preventiva será criada antes da alteração.</p>
+          <p className="text-xs text-red-800">Esta ação substitui produtos, pedidos, usuários, configurações e os demais dados pelos dados do arquivo ZIP. Faça a restauração apenas com um backup deste sistema; antes da alteração, o estado atual será salvo localmente no computador.</p>
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="file"

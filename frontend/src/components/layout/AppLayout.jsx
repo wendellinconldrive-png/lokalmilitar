@@ -3,6 +3,7 @@ import { Outlet, NavLink, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import BrandMark from "@/components/BrandMark";
 import { api } from "@/lib/api";
+import { downloadCurrentBackup, formatBackupDestination } from "@/lib/localBackups";
 import { enablePushNotifications, isInstalledApp, isIosDevice, isMobileDevice } from "@/lib/pushNotifications";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -198,11 +199,17 @@ export default function AppLayout() {
 
       localStorage.setItem(lockKey, String(Date.now()));
       try {
-        await api.post("/dashboard/close-day");
+        const { data: report } = await api.post("/dashboard/close-day");
+        const savedBackup = await downloadCurrentBackup(api, report.date || date);
         await api.post("/dashboard/close-day/confirm");
         localStorage.setItem(closedKey, "done");
         localStorage.removeItem(lockKey);
         toast.success("Fechamento automático das 19h concluído. As sessões serão encerradas.");
+        if (savedBackup.warning) {
+          toast.warning(formatBackupDestination(savedBackup));
+        } else {
+          toast.success(formatBackupDestination(savedBackup));
+        }
         window.setTimeout(logout, 1000);
       } catch (closeError) {
         localStorage.removeItem(lockKey);

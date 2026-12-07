@@ -1973,6 +1973,7 @@ def test_day_close_is_saved_and_idempotent(admin):
     )
     assert lower_odometer.status_code == 400, lower_odometer.text
 
+    backups_before_close = admin.get(f"{BASE_URL}/api/dashboard/backups").json()
     first = admin.post(
         f"{BASE_URL}/api/dashboard/close-day",
         json={"vehicle_id": vehicle["id"], "current_km": 157.5},
@@ -2002,13 +2003,15 @@ def test_day_close_is_saved_and_idempotent(admin):
         if item["id"] == vehicle["id"]
     )
     assert updated_vehicle["current_km"] == 157.5
-    assert report.get("backup_id")
-    backup_response = admin.get(f"{BASE_URL}/api/dashboard/backups/{report['backup_id']}")
+    assert "backup_id" not in report
+    assert admin.get(f"{BASE_URL}/api/dashboard/backups").json() == backups_before_close
+    backup_response = admin.get(f"{BASE_URL}/api/dashboard/backups/export")
     assert backup_response.status_code == 200, backup_response.text
     assert backup_response.content.startswith(b"PK")
     with zipfile.ZipFile(io.BytesIO(backup_response.content)) as backup_archive:
         assert "manifest.json" in backup_archive.namelist()
         assert "data/orders.json" in backup_archive.namelist()
+    assert admin.get(f"{BASE_URL}/api/dashboard/backups").json() == backups_before_close
 
     repeated = admin.post(f"{BASE_URL}/api/dashboard/close-day")
     assert repeated.status_code == 200, repeated.text

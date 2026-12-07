@@ -39,6 +39,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -3039,14 +3040,14 @@ async def _build_day_closure(day: str, user: dict, existing: Optional[dict] = No
         "expenses": day_expenses,
     }
 
-async def _create_day_backup(day: str) -> dict:
+async def _build_day_backup(day: str):
     collection_names = sorted(
         name for name in await db.list_collection_names()
         if name not in ("backups", "fs.files", "fs.chunks")
     )
     filename = f"lokal-militar-backup-{day}.zip"
-    bucket = AsyncIOMotorGridFSBucket(db)
-    with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b") as archive_buffer:
+    archive_buffer = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b")
+    try:
         with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             manifest = {
                 "created_at": now_iso(),
@@ -3066,20 +3067,11 @@ async def _create_day_backup(day: str) -> dict:
                         collection_file.write(json_util.dumps(document, ensure_ascii=False).encode("utf-8"))
                         first_document = False
                     collection_file.write(b"]")
-        archive_buffer.seek(0, io.SEEK_END)
-        size_bytes = archive_buffer.tell()
         archive_buffer.seek(0)
-        gridfs_id = await bucket.upload_from_stream(filename, archive_buffer)
-    backup = {
-        "id": new_id(),
-        "day": day,
-        "created_at": now_iso(),
-        "filename": filename,
-        "gridfs_id": str(gridfs_id),
-        "size_bytes": size_bytes,
-    }
-    await db.backups.insert_one(backup.copy())
-    return backup
+        return archive_buffer, filename
+    except Exception:
+        archive_buffer.close()
+        raise
 
 @api.get("/dashboard/closures")
 async def list_day_closures(user: dict = Depends(require_admin)):
@@ -3094,7 +3086,8 @@ async def get_day_closure(day: str, user: dict = Depends(require_admin)):
     if not closure:
         raise HTTPException(404, "Fechamento não encontrado")
     refreshed = await _build_day_closure(day, user, closure)
-    refreshed["backup_id"] = closure.get("backup_id")
+    if closure.get("backup_id"):
+        refreshed["backup_id"] = closure["backup_id"]
     await db.day_closures.update_one({"date": day}, {"$set": {
         "summary": refreshed["summary"],
         "orders": refreshed["orders"],
@@ -3108,6 +3101,17 @@ async def list_day_backups(user: dict = Depends(require_admin)):
     return await db.backups.find(
         {}, {"_id": 0, "gridfs_id": 0}
     ).sort("created_at", -1).to_list(1000)
+
+@api.get("/dashboard/backups/export")
+async def export_day_backup(user: dict = Depends(require_admin)):
+    day = datetime.now(BUSINESS_TIMEZONE).date().isoformat()
+    archive_buffer, filename = await _build_day_backup(day)
+    return StreamingResponse(
+        iter(lambda: archive_buffer.read(64 * 1024), b""),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        background=BackgroundTask(archive_buffer.close),
+    )
 
 @api.get("/dashboard/backups/{backup_id}")
 async def download_day_backup(backup_id: str, user: dict = Depends(require_admin)):
@@ -3201,9 +3205,6 @@ async def restore_day_backup(
     user: dict = Depends(require_admin),
 ):
     collections = _read_backup_archive(backup_file.file)
-    current_backup = await _create_day_backup(
-        datetime.now(BUSINESS_TIMEZONE).date().isoformat()
-    )
     existing_names = await db.list_collection_names()
     collection_names = (
         set(existing_names) | set(collections)
@@ -3217,16 +3218,14 @@ async def restore_day_backup(
             if documents:
                 await db[name].insert_many(documents)
     except Exception as error:
-        logger.exception("Falha ao restaurar backup. Cópia preventiva: %s", current_backup["id"])
+        logger.exception("Falha ao restaurar backup")
         raise HTTPException(
             status_code=500,
-            detail=f"Falha ao restaurar os dados. Foi criado um backup preventivo ({current_backup['id']}).",
+            detail="Falha ao restaurar os dados. A restauração pode estar incompleta; tente novamente com o arquivo original.",
         ) from error
 
     return {
         "message": "Backup restaurado com sucesso",
-        "safety_backup_id": current_backup["id"],
-        "safety_backup_filename": current_backup["filename"],
     }
 
 @api.post("/dashboard/close-day")
@@ -3280,7 +3279,8 @@ async def close_dashboard_day(
             )
 
     report = await _build_day_closure(day, user, existing)
-    report["backup_id"] = (existing or {}).get("backup_id")
+    if existing and existing.get("backup_id"):
+        report["backup_id"] = existing["backup_id"]
     if existing:
         await db.day_closures.update_one({"date": day}, {"$set": {
             "summary": report["summary"],
@@ -3296,14 +3296,9 @@ async def close_dashboard_day(
             if not existing:
                 raise
             report = await _build_day_closure(day, user, existing)
-            report["backup_id"] = existing.get("backup_id")
+            if existing.get("backup_id"):
+                report["backup_id"] = existing["backup_id"]
 
-    if not report.get("backup_id"):
-        backup = await _create_day_backup(day)
-        report["backup_id"] = backup["id"]
-        await db.day_closures.update_one(
-            {"date": day}, {"$set": {"backup_id": backup["id"]}}
-        )
     return report
 
 @api.post("/dashboard/close-day/confirm")

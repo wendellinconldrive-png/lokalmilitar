@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
+import {
+  downloadCurrentBackup,
+  formatBackupDestination,
+  saveBackupBlob,
+} from "@/lib/localBackups";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { Shirt, Footprints, Package, Award, ClipboardList, Clock, Users, CircleDollarSign, AlertTriangle, Scissors, Car, Shield, Star, ClipboardCheck, Printer, CalendarDays, CalendarPlus, Download, Archive, ArchiveRestore } from "lucide-react";
@@ -430,7 +435,12 @@ export default function Dashboard() {
       setCloseDayDialogOpen(false);
       setClosureReport(report);
       setClosureNeedsConfirmation(true);
-      toast.success("Fechamento concluído. Confira as movimentações antes de confirmar e sair.");
+      try {
+        const savedBackup = await downloadCurrentBackup(api, report.date);
+        toast.success(`Fechamento concluído. ${formatBackupDestination(savedBackup)} Confira as movimentações antes de confirmar e sair.`);
+      } catch (backupError) {
+        toast.error(`Fechamento concluído, mas não foi possível salvar o backup local: ${backupError.response?.data?.detail || backupError.message}`);
+      }
     } catch (closeError) {
       toast.error(closeError.response?.data?.detail || "Não foi possível finalizar o dia");
     } finally {
@@ -471,21 +481,16 @@ export default function Dashboard() {
   };
 
   const downloadClosureBackup = async () => {
-    if (!closureReport?.backup_id) {
-      toast.error("Este fechamento não possui um backup associado");
-      return;
-    }
+    if (!closureReport) return;
     setDownloadingBackup(true);
     try {
-      const { data } = await api.get(`/dashboard/backups/${closureReport.backup_id}`, { responseType: "blob" });
-      const url = URL.createObjectURL(data);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `lokal-militar-backup-${closureReport.date}.zip`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const result = closureReport.backup_id
+        ? await api.get(`/dashboard/backups/${closureReport.backup_id}`, { responseType: "blob" })
+          .then(({ data }) => saveBackupBlob(data, `lokal-militar-backup-${closureReport.date}.zip`))
+        : await downloadCurrentBackup(api, closureReport.date);
+      toast.success(formatBackupDestination(result));
     } catch (error) {
-      toast.error(error.response?.data?.detail || "Não foi possível baixar o backup");
+      toast.error(error.response?.data?.detail || error.message || "Não foi possível salvar o backup");
     } finally {
       setDownloadingBackup(false);
     }
@@ -861,9 +866,9 @@ export default function Dashboard() {
                   {" · "}{new Date(closureReport.closed_at).toLocaleString("pt-BR")} · {closureReport.closed_by}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                {closureReport.backup_id && (
+                {(closureReport.backup_id || closureNeedsConfirmation) && (
                   <button className="lm-btn lm-btn-dark" onClick={downloadClosureBackup} disabled={downloadingBackup} data-testid="download-day-backup">
-                    <Download size={15} />{downloadingBackup ? "BAIXANDO..." : "Baixar backup ZIP"}
+                    <Download size={15} />{downloadingBackup ? "SALVANDO..." : "Salvar backup no PC"}
                   </button>
                 )}
                 <button className="lm-btn lm-btn-dark" onClick={() => {
