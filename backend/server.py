@@ -1292,7 +1292,15 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
         "route": 1,
         "supplier_id": 1,
     }
-    expenses = await db.expenses.find({}, expense_projection).sort("date", -1).to_list(None)
+    expenses = await db.expenses.find(
+        {"$or": [
+            {"type": {"$ne": "VIAGEM"}},
+            {"order_id": {"$exists": False}},
+            {"order_id": None},
+            {"order_id": ""},
+        ]},
+        expense_projection,
+    ).sort("date", -1).to_list(None)
     commissions = await db.commissions.find(
         {},
         {
