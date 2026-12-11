@@ -529,7 +529,14 @@ export default function Stock() {
                       </span>
                     )}
                   </td>
-                  <td className="text-sm">{m.reason}</td><td>{m.nf}</td>
+                  <td className="text-sm">
+                    {m.reason}
+                    {m.stock_sync_ignored && (
+                      <span className="ml-1 text-xs text-neutral-500" title="Registro histórico que não altera o estoque atual">
+                        (histórico, sem impacto no estoque)
+                      </span>
+                    )}
+                  </td><td>{m.nf}</td>
                   <td className="whitespace-nowrap">
                     {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
                       <button

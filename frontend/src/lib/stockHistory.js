@@ -40,7 +40,9 @@ export const getStockHistoryRows = (movements, orders) => {
   const rows = new Map();
   movements.forEach((movement) => {
     if (movement.order_id && movement.kind === "SAIDA") {
-      const key = itemKey(movement.order_id, movement.product_id, movement.size);
+      const key = movement.stock_sync_ignored
+        ? JSON.stringify(["ignored", movement.id])
+        : itemKey(movement.order_id, movement.product_id, movement.size);
       const existing = rows.get(key);
       if (existing) {
         existing.qty += Number(movement.qty || 0);
@@ -53,7 +55,7 @@ export const getStockHistoryRows = (movements, orders) => {
 
       const expected = expectedSales.get(key);
       const order = ordersById.get(movement.order_id);
-      const expectedQty = expected?.qty ?? (order ? 0 : null);
+      const expectedQty = movement.stock_sync_ignored ? null : expected?.qty ?? (order ? 0 : null);
       const qty = Number(movement.qty || 0);
       rows.set(key, {
         ...movement,

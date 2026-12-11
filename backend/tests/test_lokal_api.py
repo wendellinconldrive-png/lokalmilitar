@@ -375,6 +375,67 @@ class TestOrders:
         assert _stock(admin, product["id"], "U") == 2
         assert separated.json()["stock_applied"] is True
 
+    def test_admin_can_mark_order_anotado_without_changing_stock_and_reseparate(self, admin):
+        product = _prod(admin, "TEST_Anotado_Sem_Movimentar", [{"size": "U", "stock": 4}])
+        created = admin.post(
+            f"{BASE_URL}/api/orders",
+            json={
+                "customer_name": "TEST_Anotado_Sem_Movimentar",
+                "items": [{
+                    "product_id": product["id"],
+                    "name": product["name"],
+                    "size": "U",
+                    "qty": 2,
+                    "unit_price": 10,
+                }],
+            },
+        )
+        assert created.status_code == 200, created.text
+        order = created.json()
+        CREATED["orders"].append(order["id"])
+
+        separated = admin.put(
+            f"{BASE_URL}/api/orders/{order['id']}",
+            json={"status": "Separado"},
+        )
+        assert separated.status_code == 200, separated.text
+        assert _stock(admin, product["id"], "U") == 2
+
+        reconciled = admin.post(
+            f"{BASE_URL}/api/stock_movements/reconcile",
+            json={"items": [{"product_id": product["id"], "size": "U", "quantity": 4}]},
+        )
+        assert reconciled.status_code == 200, reconciled.text
+        assert _stock(admin, product["id"], "U") == 4
+
+        annotated = admin.put(
+            f"{BASE_URL}/api/orders/{order['id']}",
+            json={"status": "Anotado", "preserve_stock": True},
+        )
+        assert annotated.status_code == 200, annotated.text
+        assert annotated.json()["status"] == "Anotado"
+        assert annotated.json()["stock_applied"] is False
+        assert _stock(admin, product["id"], "U") == 4
+        order_movements = [
+            movement for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
+            if movement.get("order_id") == order["id"]
+        ]
+        assert len(order_movements) == 1
+        assert order_movements[0]["stock_sync_ignored"] is True
+
+        reseparated = admin.put(
+            f"{BASE_URL}/api/orders/{order['id']}",
+            json={"status": "Separado"},
+        )
+        assert reseparated.status_code == 200, reseparated.text
+        assert _stock(admin, product["id"], "U") == 2
+        order_movements = [
+            movement for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
+            if movement.get("order_id") == order["id"]
+        ]
+        assert sum(movement.get("stock_sync_ignored") is True for movement in order_movements) == 1
+        assert sum(movement.get("stock_sync_ignored") is not True for movement in order_movements) == 1
+
     def test_order_cannot_be_separated_or_fulfilled_without_stock_or_disassembly_source(self, admin):
         product = _prod(admin, "TEST_Estoque_Insuficiente", [{"size": "U", "stock": 1}])
         response = admin.post(
@@ -2003,6 +2064,11 @@ def test_seller_can_set_order_status_to_separated_or_cancelled(admin):
         json={"status": "Anotado"},
     )
     assert invalid_status.status_code == 403
+    preserve_stock = seller.put(
+        f"{BASE_URL}/api/orders/{order['id']}",
+        json={"status": "Anotado", "preserve_stock": True},
+    )
+    assert preserve_stock.status_code == 403
 
 @pytest.mark.parametrize("role", ["vendedor", "visualizador"])
 def test_non_admin_users_can_register_dashboard_events(admin, role):

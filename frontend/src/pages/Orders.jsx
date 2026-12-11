@@ -59,14 +59,16 @@ export default function Orders({ mode }) {
   const [loadingPrintOrderId, setLoadingPrintOrderId] = useState("");
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
   const [expandedOrderIds, setExpandedOrderIds] = useState([]);
-  const [orderFilterMode, setOrderFilterMode] = useState("today_and_separated");
+  const [orderFilterMode, setOrderFilterMode] = useState(isTrocas ? "today_and_separated" : "all");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
   const [filterCustomer, setFilterCustomer] = useState("");
   const [filterOrderNumber, setFilterOrderNumber] = useState("");
-  const [filterStatus, setFilterStatus] = useState("");
+  const [filterStatus, setFilterStatus] = useState(isTrocas ? "" : "not_completed");
+  const [filterWhatsapp, setFilterWhatsapp] = useState(isTrocas ? "" : "not_shared");
   const [bulkStatus, setBulkStatus] = useState("");
   const [filtersDialogOpen, setFiltersDialogOpen] = useState(false);
+  const [pendingStatusChange, setPendingStatusChange] = useState(null);
   const [updatingBulkStatus, setUpdatingBulkStatus] = useState(false);
   const [syncingSelectedStock, setSyncingSelectedStock] = useState(false);
   const [printingSelectedOrders, setPrintingSelectedOrders] = useState(false);
@@ -89,6 +91,7 @@ export default function Orders({ mode }) {
   const [autoPrintPending, setAutoPrintPending] = useState(false);
   const [savingJpeg, setSavingJpeg] = useState(false);
   const [sharingJpeg, setSharingJpeg] = useState(false);
+  const [pendingWhatsAppConfirmation, setPendingWhatsAppConfirmation] = useState(null);
   const jpegTargetRef = useRef(null);
   const pendingProductFocusIndex = useRef(null);
   const [printRoot, setPrintRoot] = useState(null);
@@ -172,7 +175,10 @@ export default function Orders({ mode }) {
     if (filterDateTo && createdDate > filterDateTo) return false;
     if (filterCustomer && !String(order.customer_name || "").toLocaleLowerCase().includes(filterCustomer.toLocaleLowerCase())) return false;
     if (filterOrderNumber && !String(order.number).includes(filterOrderNumber.trim())) return false;
-    if (filterStatus && order.status !== filterStatus) return false;
+    if (!isTrocas && filterStatus === "not_completed" && isCompletedOrder(order)) return false;
+    if (filterStatus && filterStatus !== "not_completed" && order.status !== filterStatus) return false;
+    if (!isTrocas && filterWhatsapp === "shared" && !order.whatsapp_shared_at) return false;
+    if (!isTrocas && filterWhatsapp === "not_shared" && order.whatsapp_shared_at) return false;
     return true;
   }), [
     filterCustomer,
@@ -180,6 +186,7 @@ export default function Orders({ mode }) {
     filterDateTo,
     filterOrderNumber,
     filterStatus,
+    filterWhatsapp,
     isTrocas,
     orderFilterMode,
     orders,
@@ -236,6 +243,7 @@ export default function Orders({ mode }) {
     filterDateTo,
     filterOrderNumber,
     filterStatus,
+    filterWhatsapp,
     orderFilterMode,
   ]);
   useEffect(() => {
@@ -353,15 +361,28 @@ export default function Orders({ mode }) {
     } catch (e) { toast.error(e.response?.data?.detail || "Erro"); }
   });
 
-  const changeOrderStatus = async (order, status) => {
+  const changeOrderStatus = async (order, status, options = {}) => {
     if (status === order.status) return;
+    if (isAdmin && status === "Anotado" && !options.bypassChoice) {
+      setPendingStatusChange({ order, status });
+      return;
+    }
     try {
-      await api.put(`/orders/${order.id}`, { status });
+      await api.put(`/orders/${order.id}`, {
+        status,
+        ...(options.preserveStock ? { preserve_stock: true } : {}),
+      });
       toast.success(`Status do pedido #${order.number} atualizado`);
       await load();
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível alterar o status do pedido");
     }
+  };
+  const resolvePendingStatusChange = (preserveStock) => {
+    if (!pendingStatusChange) return;
+    const { order, status } = pendingStatusChange;
+    setPendingStatusChange(null);
+    changeOrderStatus(order, status, { bypassChoice: true, preserveStock });
   };
 
   const remove = async (id) => {
@@ -625,6 +646,25 @@ export default function Orders({ mode }) {
       setSavingJpeg(false);
     }
   };
+  const registerWhatsAppShare = async (order) => {
+    try {
+      const { data } = await api.post(`/orders/${order.id}/whatsapp-shared`);
+      setPrinting(data);
+      setOrders((current) => current.map((item) => item.id === data.id ? data : item));
+      toast.success("Envio pelo WhatsApp registrado");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Imagem compartilhada, mas não foi possível registrar o compartilhamento");
+    }
+  };
+  const resolveWhatsAppShareConfirmation = (wasShared) => {
+    const order = pendingWhatsAppConfirmation;
+    setPendingWhatsAppConfirmation(null);
+    if (wasShared && order) {
+      registerWhatsAppShare(order);
+    } else if (order) {
+      toast.info("Envio não marcado. Você poderá compartilhar o pedido novamente quando quiser.");
+    }
+  };
   const shareOrderOnWhatsApp = async () => {
     if (printMode !== "a4" || !jpegTargetRef.current || sharingJpeg) return;
     if (printing.whatsapp_shared_at && !window.confirm(
@@ -637,7 +677,8 @@ export default function Orders({ mode }) {
       if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
         downloadOrderJpeg(blob);
         window.open(`https://wa.me/?text=${encodeURIComponent(`Pedido #${printing.number} - Lokal Militar`)}`, "_blank", "noopener,noreferrer");
-        toast.info("Este navegador não permite anexar a imagem direto. O JPEG foi salvo; anexe-o no WhatsApp.");
+        setPendingWhatsAppConfirmation(printing);
+        toast.info("O JPEG foi salvo. Anexe-o no WhatsApp e volte aqui para confirmar o envio.");
         return;
       }
       await navigator.share({
@@ -645,18 +686,7 @@ export default function Orders({ mode }) {
         title: `Pedido #${printing.number} · Lokal Militar`,
         text: `Pedido #${printing.number} · Lokal Militar`,
       });
-      if (!window.confirm(`Você enviou a imagem do pedido #${printing.number} pelo WhatsApp?`)) {
-        toast.info("Envio não marcado. Você poderá compartilhar o pedido novamente quando quiser.");
-        return;
-      }
-      try {
-        const { data } = await api.post(`/orders/${printing.id}/whatsapp-shared`);
-        setPrinting(data);
-        setOrders((current) => current.map((order) => order.id === data.id ? data : order));
-        toast.success("Envio pelo WhatsApp registrado");
-      } catch (error) {
-        toast.error(error.response?.data?.detail || "Imagem compartilhada, mas não foi possível registrar o compartilhamento");
-      }
+      setPendingWhatsAppConfirmation(printing);
     } catch (error) {
       if (error.name === "AbortError") {
         toast.info("Compartilhamento cancelado");
@@ -745,6 +775,45 @@ export default function Orders({ mode }) {
 
       {!isTrocas && (
         <>
+          <Dialog
+            open={Boolean(pendingStatusChange)}
+            onOpenChange={(isOpen) => !isOpen && setPendingStatusChange(null)}
+          >
+            <DialogContent className="max-w-lg" data-testid="order-annotate-stock-choice">
+              <DialogHeader>
+                <DialogTitle className="font-head">Voltar pedido para Anotado</DialogTitle>
+              </DialogHeader>
+              <p className="text-sm text-neutral-700">
+                Como deseja tratar o estoque do pedido #{pendingStatusChange?.order.number}?
+              </p>
+              <div className="flex flex-col gap-2 pt-2">
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-outline justify-start"
+                  onClick={() => resolvePendingStatusChange(false)}
+                  data-testid="annotate-order-sync-stock"
+                >
+                  Ajustar o estoque automaticamente
+                </button>
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-olive justify-start"
+                  onClick={() => resolvePendingStatusChange(true)}
+                  data-testid="annotate-order-preserve-stock"
+                >
+                  Manter o estoque atual, sem movimentar
+                </button>
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-outline justify-start"
+                  onClick={() => setPendingStatusChange(null)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </DialogContent>
+          </Dialog>
+
           <div className="mb-3 flex justify-end">
             <button
               type="button"
@@ -762,7 +831,7 @@ export default function Orders({ mode }) {
             <DialogTitle className="font-head">Filtros e ações em lote</DialogTitle>
           </DialogHeader>
           <section className="lm-card p-3 space-y-3" aria-label="Filtros de pedidos" data-testid="order-filters">
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-6">
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           <label className="text-xs">Visualização
             <select className="input mt-1" value={orderFilterMode} onChange={(event) => setOrderFilterMode(event.target.value)} data-testid="order-filter-mode">
               <option value="today_and_separated">Hoje + anotados/separados de outros dias</option>
@@ -784,7 +853,15 @@ export default function Orders({ mode }) {
           <label className="text-xs">Status
             <select className="input mt-1" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)} data-testid="order-filter-status">
               <option value="">Todos os status</option>
+              <option value="not_completed">Não entregues ou retirados</option>
               {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+          </label>
+          <label className="text-xs">WhatsApp
+            <select className="input mt-1" value={filterWhatsapp} onChange={(event) => setFilterWhatsapp(event.target.value)} data-testid="order-filter-whatsapp">
+              <option value="">Todos</option>
+              <option value="shared">Compartilhados</option>
+              <option value="not_shared">Não compartilhados</option>
             </select>
           </label>
         </div>
@@ -1040,6 +1117,38 @@ export default function Orders({ mode }) {
               {printing && printMode==="a4" && <PrintOrderA4 order={printing} settings={settings} customer={cust(printing.customer_id)} vendor={printingVendor} captureRef={jpegTargetRef}/>}
               {printing && printMode==="80" && <PrintOrder80mm order={printing} settings={settings}/>}
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(pendingWhatsAppConfirmation)}
+        onOpenChange={(isOpen) => !isOpen && setPendingWhatsAppConfirmation(null)}
+      >
+        <DialogContent className="max-w-md" data-testid="whatsapp-send-confirmation">
+          <DialogHeader>
+            <DialogTitle className="font-head">Confirmar envio pelo WhatsApp</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-neutral-700">
+            O navegador não consegue confirmar se a mensagem foi enviada. Você enviou o pedido
+            #{pendingWhatsAppConfirmation?.number} pelo WhatsApp?
+          </p>
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <button
+              type="button"
+              className="lm-btn lm-btn-outline"
+              onClick={() => resolveWhatsAppShareConfirmation(false)}
+              data-testid="whatsapp-send-no"
+            >
+              Não enviei
+            </button>
+            <button
+              type="button"
+              className="lm-btn lm-btn-olive"
+              onClick={() => resolveWhatsAppShareConfirmation(true)}
+              data-testid="whatsapp-send-yes"
+            >
+              Sim, enviei
+            </button>
           </div>
         </DialogContent>
       </Dialog>

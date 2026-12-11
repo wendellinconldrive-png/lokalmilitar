@@ -81,6 +81,70 @@ describe("getStockHistoryRows", () => {
     });
   });
 
+  it("keeps ignored order movements in history without comparing them to current stock", () => {
+    const rows = getStockHistoryRows(
+      [{
+        id: "preserved-movement",
+        order_id: "order-1",
+        product_id: "product-1",
+        product_name: "Bota",
+        size: "42",
+        kind: "SAIDA",
+        qty: 2,
+        stock_sync_ignored: true,
+      }],
+      [{
+        id: "order-1",
+        number: 4,
+        status: "Anotado",
+        items: [{ product_id: "product-1", name: "Bota", size: "42", qty: 2 }],
+      }],
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: "preserved-movement",
+        qty: 2,
+        expectedQty: null,
+        reconciliation: null,
+      }),
+    ]);
+  });
+
+  it("does not combine an ignored movement with a later active movement for the same order", () => {
+    const rows = getStockHistoryRows(
+      [{
+        id: "new-movement",
+        order_id: "order-1",
+        product_id: "product-1",
+        product_name: "Bota",
+        size: "42",
+        kind: "SAIDA",
+        qty: 2,
+      }, {
+        id: "old-movement",
+        order_id: "order-1",
+        product_id: "product-1",
+        product_name: "Bota",
+        size: "42",
+        kind: "SAIDA",
+        qty: 2,
+        stock_sync_ignored: true,
+      }],
+      [{
+        id: "order-1",
+        number: 4,
+        status: "Separado",
+        items: [{ product_id: "product-1", name: "Bota", size: "42", qty: 2 }],
+      }],
+    );
+
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "new-movement", qty: 2, expectedQty: 2, reconciliation: "matched" }),
+      expect.objectContaining({ id: "old-movement", qty: 2, expectedQty: null, reconciliation: null }),
+    ]));
+  });
+
   it("labels returned products from completed orders as returned", () => {
     const rows = getStockHistoryRows(
       [

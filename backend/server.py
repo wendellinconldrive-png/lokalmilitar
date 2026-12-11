@@ -1839,7 +1839,10 @@ async def _validate_order_stock_availability(order: dict, exclude_order_id: Opti
             inventory.setdefault((product["id"], size_key), float(size.get("stock", 0)))
 
     if exclude_order_id:
-        movements = await db.stock_movements.find({"order_id": exclude_order_id}).to_list(10000)
+        movements = await db.stock_movements.find({
+            "order_id": exclude_order_id,
+            "stock_sync_ignored": {"$ne": True},
+        }).to_list(10000)
         for movement in movements:
             key = (movement.get("product_id"), _movement_stock_size(movement))
             if key in inventory:
@@ -1972,7 +1975,8 @@ async def _apply_order_stock(order: dict):
     )
 
 async def _reverse_order_stock(order_id: str, mark_unapplied: bool = True):
-    movements = await db.stock_movements.find({"order_id": order_id}).to_list(10000)
+    movement_filter = {"order_id": order_id, "stock_sync_ignored": {"$ne": True}}
+    movements = await db.stock_movements.find(movement_filter).to_list(10000)
     for movement in movements:
         await _change_stock(
             movement["product_id"],
@@ -1980,7 +1984,7 @@ async def _reverse_order_stock(order_id: str, mark_unapplied: bool = True):
             -_stock_movement_delta(movement),
         )
     if movements:
-        await db.stock_movements.delete_many({"order_id": order_id})
+        await db.stock_movements.delete_many(movement_filter)
     if mark_unapplied:
         await db.orders.update_one(
             {"id": order_id},
@@ -1988,7 +1992,10 @@ async def _reverse_order_stock(order_id: str, mark_unapplied: bool = True):
         )
 
 async def _cancel_order_stock(order_id: str):
-    movements = await db.stock_movements.find({"order_id": order_id}).to_list(10000)
+    movements = await db.stock_movements.find({
+        "order_id": order_id,
+        "stock_sync_ignored": {"$ne": True},
+    }).to_list(10000)
     legacy_blank_size_returns = [
         movement for movement in movements
         if movement.get("kind") == "ENTRADA"
@@ -2022,7 +2029,10 @@ async def _cancel_order_stock(order_id: str):
     )
 
 async def _has_order_stock_movements(order_id: str) -> bool:
-    return await db.stock_movements.count_documents({"order_id": order_id}) > 0
+    return await db.stock_movements.count_documents({
+        "order_id": order_id,
+        "stock_sync_ignored": {"$ne": True},
+    }) > 0
 
 async def _order_stock_movements_match(order: dict) -> bool:
     expected = {}
@@ -2033,7 +2043,11 @@ async def _order_stock_movements_match(order: dict) -> bool:
 
     actual = {}
     movements = await db.stock_movements.find(
-        {"order_id": order["id"], "kind": {"$in": ["SAIDA", "ENTRADA"]}},
+        {
+            "order_id": order["id"],
+            "kind": {"$in": ["SAIDA", "ENTRADA"]},
+            "stock_sync_ignored": {"$ne": True},
+        },
         {"_id": 0, "kind": 1, "product_id": 1, "size": 1, "stock_size": 1, "qty": 1},
     ).to_list(10000)
     for movement in movements:
@@ -2257,6 +2271,13 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
     old = await db.orders.find_one({"id": oid})
     if not old:
         raise HTTPException(404, "Pedido não encontrado")
+    preserve_stock = payload.pop("preserve_stock", False)
+    if not isinstance(preserve_stock, bool):
+        raise HTTPException(400, "A opção de manter o estoque deve ser booleana")
+    if preserve_stock and user.get("role") != "admin":
+        raise HTTPException(403, "Somente administradores podem alterar o pedido sem movimentar o estoque")
+    if preserve_stock and payload.get("status") != "Anotado":
+        raise HTTPException(400, "A opção de manter o estoque só pode ser usada ao voltar para Anotado")
     if (
         "status" in payload
         and payload["status"] != old.get("status")
@@ -2322,7 +2343,21 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
         await db.orders.update_one({"id": oid}, {"$set": payload})
     doc = await db.orders.find_one({"id": oid}, {"_id": 0})
     try:
-        await _sync_order_stock_to_status(doc)
+        if preserve_stock:
+            await db.stock_movements.update_many(
+                {"order_id": oid, "stock_sync_ignored": {"$ne": True}},
+                {"$set": {
+                    "stock_sync_ignored": True,
+                    "stock_sync_ignored_at": now_iso(),
+                    "stock_sync_ignored_by": user.get("id"),
+                }},
+            )
+            await db.orders.update_one(
+                {"id": oid},
+                {"$set": {"stock_applied": False}, "$unset": {"stock_application_started_at": ""}},
+            )
+        else:
+            await _sync_order_stock_to_status(doc)
     except Exception:
         restore_fields = {key: old[key] for key in payload if key in old}
         unset_fields = {key: "" for key in payload if key not in old}
@@ -2449,6 +2484,7 @@ async def delete_order(oid: str, user: dict = Depends(get_current_user)):
         raise HTTPException(404, "Pedido não encontrado")
     if await _has_order_stock_movements(oid):
         await _reverse_order_stock(oid)
+    await db.stock_movements.delete_many({"order_id": oid})
     await db.orders.delete_one({"id": oid})
     await _remove_order_delivery_trips(oid, user)
     await db.commissions.delete_many({"order_id": oid})
