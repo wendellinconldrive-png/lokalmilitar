@@ -5,7 +5,7 @@ import html2canvas from "html2canvas";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, Menu, MessageCircle, ClipboardPaste } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, Menu, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -58,6 +58,7 @@ export default function Orders({ mode }) {
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [loadingPrintOrderId, setLoadingPrintOrderId] = useState("");
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
+  const [expandedOrderIds, setExpandedOrderIds] = useState([]);
   const [orderFilterMode, setOrderFilterMode] = useState("today_and_separated");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
@@ -871,7 +872,8 @@ export default function Orders({ mode }) {
           </thead>
           <tbody>
             {shownOrders.map(o => (
-              <tr key={o.id} className={`border-t hover:bg-neutral-50 ${o.status === "Separado" && separatedDateValue(o) < today ? "bg-amber-50" : ""}`}>
+              <React.Fragment key={o.id}>
+              <tr className={`border-t hover:bg-neutral-50 ${o.status === "Separado" && separatedDateValue(o) < today ? "bg-amber-50" : ""}`}>
                 {!isTrocas && <td className="p-2"><input
                   type="checkbox"
                   checked={selectedOrderIds.includes(o.id)}
@@ -881,7 +883,29 @@ export default function Orders({ mode }) {
                   aria-label={`Selecionar pedido ${o.number}`}
                   data-testid={`select-order-${o.number}`}
                 /></td>}
-                <td className="p-2 font-bold">{o.number}</td>
+                <td className="p-2 font-bold">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-neutral-200"
+                      onClick={() => setExpandedOrderIds((current) => (
+                        current.includes(o.id)
+                          ? current.filter((id) => id !== o.id)
+                          : [...current, o.id]
+                      ))}
+                      aria-expanded={expandedOrderIds.includes(o.id)}
+                      aria-label={`${expandedOrderIds.includes(o.id) ? "Ocultar" : "Mostrar"} produtos do pedido ${o.number}`}
+                      title={`${expandedOrderIds.includes(o.id) ? "Ocultar" : "Mostrar"} produtos do pedido`}
+                      data-testid={`toggle-order-products-${o.number}`}
+                    >
+                      <ChevronDown
+                        size={14}
+                        className={`transition-transform ${expandedOrderIds.includes(o.id) ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                    <span>{o.number}</span>
+                  </div>
+                </td>
                 <td>{formatDateShort(o.created_at)}</td>
                 <td>{o.type}</td>
                 <td>{o.customer_name}</td>
@@ -934,6 +958,39 @@ export default function Orders({ mode }) {
                   <button className="p-1 hover:bg-red-100 text-red-700" onClick={()=>remove(o.id)}><Trash2 size={13}/></button>
                 </td>
               </tr>
+              {expandedOrderIds.includes(o.id) && (
+                <tr className="border-t bg-neutral-50" data-testid={`order-products-${o.number}`}>
+                  <td colSpan={12} className="p-0">
+                    <div className="mx-3 my-2 rounded border border-neutral-200 bg-white">
+                      <div className="grid grid-cols-[minmax(220px,1fr)_100px_80px_110px_110px] gap-3 border-b bg-neutral-100 px-3 py-2 text-[10px] font-bold uppercase text-neutral-600">
+                        <span>Produto</span>
+                        <span>Tamanho</span>
+                        <span className="text-right">Qtd.</span>
+                        <span className="text-right">Unitário</span>
+                        <span className="text-right">Subtotal</span>
+                      </div>
+                      {(o.items || []).length > 0 ? (o.items || []).map((item, index) => (
+                        <div
+                          key={`${item.product_id || item.name || "item"}-${index}`}
+                          className="grid grid-cols-[minmax(220px,1fr)_100px_80px_110px_110px] gap-3 px-3 py-2 text-xs even:bg-neutral-50"
+                          data-testid={`order-product-${o.number}-${index}`}
+                        >
+                          <span className="font-medium">{item.name || prodById[item.product_id]?.name || "Produto"}</span>
+                          <span>{item.size || "-"}</span>
+                          <span className="text-right">{item.qty}</span>
+                          <span className="text-right">{formatBRL(Number(item.unit_price || 0))}</span>
+                          <span className="text-right font-semibold">{formatBRL(Number(item.subtotal ?? Number(item.qty || 0) * Number(item.unit_price || 0)))}</span>
+                        </div>
+                      )) : (
+                        <div className="px-3 py-3 text-center text-xs text-neutral-500">
+                          Este pedido não possui produtos.
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </React.Fragment>
             ))}
             {shownOrders.length===0 && (<tr><td colSpan={isTrocas ? 10 : 12} className="p-6 text-center text-neutral-500 text-xs">Nenhum pedido encontrado com esses filtros.</td></tr>)}
           </tbody>
