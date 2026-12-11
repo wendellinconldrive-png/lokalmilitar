@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
 import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag } from "lucide-react";
+import FilterMenu from "@/components/FilterMenu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -399,15 +400,33 @@ export default function Stock() {
             <Printer size={15} />Imprimir entradas de estoque
           </button>
         )}
-        <div className="relative flex-1 min-w-[200px]"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-          <input className="lm-input lm-search-input h-full" placeholder="Buscar..." value={q} onChange={(e) => setQ(e.target.value)} data-testid="stock-search" /></div>
-        <select className="lm-input !w-56" value={cat} onChange={(e) => { setCat(e.target.value); setSubcategory(""); }} data-testid="stock-cat-filter">
-          <option value="">Todas categorias</option>{topCategories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-        </select>
-        <select className="lm-input !w-56" value={subcategory} onChange={(e) => setSubcategory(e.target.value)} data-testid="stock-subcategory-filter">
-          <option value="">Todas subcategorias</option>{subcategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <label className="lm-btn lm-btn-outline cursor-pointer"><input type="checkbox" checked={onlyLow} onChange={(e) => setOnlyLow(e.target.checked)} data-testid="stock-only-low" />Só estoque baixo</label>
+        <FilterMenu
+          title="Filtros de estoque"
+          description="Busque produtos e refine a posição do estoque."
+          triggerTestId="stock-filter-menu-toggle"
+          contentTestId="stock-filters"
+        >
+          <div className="relative">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+            <input className="lm-input lm-search-input w-full" placeholder="Buscar..." value={q} onChange={(e) => setQ(e.target.value)} data-testid="stock-search" />
+          </div>
+          <label className="block text-xs">
+            Categoria
+            <select className="lm-input mt-1 w-full" value={cat} onChange={(e) => { setCat(e.target.value); setSubcategory(""); }} data-testid="stock-cat-filter">
+              <option value="">Todas categorias</option>{topCategories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs">
+            Subcategoria
+            <select className="lm-input mt-1 w-full" value={subcategory} onChange={(e) => setSubcategory(e.target.value)} data-testid="stock-subcategory-filter">
+              <option value="">Todas subcategorias</option>{subcategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={onlyLow} onChange={(e) => setOnlyLow(e.target.checked)} data-testid="stock-only-low" />
+            Só estoque baixo
+          </label>
+        </FilterMenu>
       </div>
 
       <div className="lm-table-wrap overflow-x-auto">

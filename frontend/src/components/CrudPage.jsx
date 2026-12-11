@@ -3,6 +3,7 @@ import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { Plus, Edit, Trash2 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import FilterMenu from "@/components/FilterMenu";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import { focusNextField } from "@/lib/keyboardNavigation";
 
@@ -59,9 +60,26 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
           <Plus size={14} /> Novo
         </button>
       </header>
-      {resolvedHeaderContent}
-      <input placeholder="Buscar..." value={search} onChange={(e) => setSearch(e.target.value)}
-        className="lm-input md:!w-80 mb-3" data-testid={`${testid}-search`} />
+      <div className="mb-3">
+        <FilterMenu
+          title={`Filtros · ${title}`}
+          description="Busque e refine os registros desta tela."
+          triggerTestId={`${testid}-filter-menu-toggle`}
+          contentTestId={`${testid}-filters`}
+        >
+          <label className="block text-xs">
+            Buscar
+            <input
+              placeholder="Buscar..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="lm-input mt-1 w-full"
+              data-testid={`${testid}-search`}
+            />
+          </label>
+          {resolvedHeaderContent}
+        </FilterMenu>
+      </div>
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
           <thead>

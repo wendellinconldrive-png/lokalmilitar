@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search } from "lucide-react";
+import FilterMenu from "@/components/FilterMenu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -240,55 +241,62 @@ export default function Products() {
         <div><h1>Produtos</h1><p>{products.length} produtos cadastrados · grade militar e vínculos de montagem/desmontagem</p></div>
         <button className="lm-btn lm-btn-olive" onClick={() => setEditing({ ...BLANK })} data-testid="btn-new-product"><Plus size={16} />Novo produto</button>
       </div>
-      <div className="grid grid-cols-1 gap-2 mb-3 sm:grid-cols-2 lg:grid-cols-[minmax(160px,1fr)_minmax(180px,1fr)_auto_auto]">
-        <div className="relative min-w-0 sm:col-span-2 lg:col-span-4">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-          <input placeholder="Buscar por nome, SKU, categoria, cor..." value={search} onChange={(e) => setSearch(e.target.value)} className="lm-input lm-search-input w-full" data-testid="search-products" />
-        </div>
-        <label className="min-w-0">
-          <span className="sr-only">Filtrar produtos por categoria</span>
-          <select className="lm-input w-full" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} data-testid="filter-products-category">
-            <option value="">Todas as categorias</option>
-            {categories.filter((category) => !category.parent_id).map((category) => (
-              <React.Fragment key={category.id}>
-                <option value={category.id}>{category.name}</option>
-                {categories.filter((subCategory) => subCategory.parent_id === category.id).map((subCategory) => (
-                  <option key={subCategory.id} value={subCategory.id}>— {subCategory.name}</option>
-                ))}
-              </React.Fragment>
-            ))}
-          </select>
-        </label>
-        <label className="min-w-0">
-          <span className="sr-only">Classificar produtos por</span>
-          <select className="lm-input w-full" value={sortBy} onChange={(event) => setSortBy(event.target.value)} data-testid="sort-products">
-            <option value="name">Ordenar por nome</option>
-            <option value="sku">Ordenar por SKU</option>
-            <option value="category">Ordenar por categoria</option>
-            <option value="stock">Ordenar por estoque</option>
-            <option value="cost">Ordenar por custo</option>
-            <option value="price">Ordenar por preço</option>
-            <option value="commission">Ordenar por comissão</option>
-            <option value="shelf">Ordenar por prateleira</option>
-          </select>
-        </label>
-        <button
-          type="button"
-          className="lm-btn lm-btn-outline shrink-0 justify-center whitespace-nowrap"
-          onClick={() => setSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
-          aria-label={sortDirection === "asc" ? "Ordem crescente" : "Ordem decrescente"}
-          data-testid="sort-products-direction"
+      <div className="mb-3">
+        <FilterMenu
+          title="Filtros de produtos"
+          description="Busque, filtre e organize os produtos."
+          triggerTestId="products-filter-menu-toggle"
+          contentTestId="products-filters"
         >
-          {sortDirection === "asc" ? "A → Z" : "Z → A"}
-        </button>
-        <button
-          type="button"
-          className={`lm-btn shrink-0 justify-center whitespace-nowrap ${showMountable ? "lm-btn-olive" : "lm-btn-outline"}`}
-          onClick={toggleMountableFilter}
-          data-testid="filter-mountable-products"
-        >
-          {showMountable ? "Mostrar todos os produtos" : `Montagens disponíveis (${mountableProducts.length})`}
-        </button>
+          <div className="relative">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+            <input placeholder="Buscar por nome, SKU, categoria, cor..." value={search} onChange={(e) => setSearch(e.target.value)} className="lm-input lm-search-input w-full" data-testid="search-products" />
+          </div>
+          <label className="block text-xs">
+            Categoria
+            <select className="lm-input mt-1 w-full" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} data-testid="filter-products-category">
+              <option value="">Todas as categorias</option>
+              {categories.filter((category) => !category.parent_id).map((category) => (
+                <React.Fragment key={category.id}>
+                  <option value={category.id}>{category.name}</option>
+                  {categories.filter((subCategory) => subCategory.parent_id === category.id).map((subCategory) => (
+                    <option key={subCategory.id} value={subCategory.id}>— {subCategory.name}</option>
+                  ))}
+                </React.Fragment>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs">
+            Ordenar por
+            <select className="lm-input mt-1 w-full" value={sortBy} onChange={(event) => setSortBy(event.target.value)} data-testid="sort-products">
+              <option value="name">Nome</option>
+              <option value="sku">SKU</option>
+              <option value="category">Categoria</option>
+              <option value="stock">Estoque</option>
+              <option value="cost">Custo</option>
+              <option value="price">Preço</option>
+              <option value="commission">Comissão</option>
+              <option value="shelf">Prateleira</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="lm-btn lm-btn-outline w-full justify-center"
+            onClick={() => setSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
+            aria-label={sortDirection === "asc" ? "Ordem crescente" : "Ordem decrescente"}
+            data-testid="sort-products-direction"
+          >
+            {sortDirection === "asc" ? "A → Z" : "Z → A"}
+          </button>
+          <button
+            type="button"
+            className={`lm-btn w-full justify-center ${showMountable ? "lm-btn-olive" : "lm-btn-outline"}`}
+            onClick={toggleMountableFilter}
+            data-testid="filter-mountable-products"
+          >
+            {showMountable ? "Mostrar todos os produtos" : `Montagens disponíveis (${mountableProducts.length})`}
+          </button>
+        </FilterMenu>
       </div>
 
       {showMountable && <p className="mb-3 text-sm text-neutral-600">Mostrando produtos que podem ser montados com o estoque atual dos componentes.</p>}

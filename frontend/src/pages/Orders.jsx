@@ -5,7 +5,7 @@ import html2canvas from "html2canvas";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, Menu, MessageCircle, ClipboardPaste } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -751,7 +751,7 @@ export default function Orders({ mode }) {
               onClick={() => setFiltersDialogOpen(true)}
               data-testid="open-order-tools"
             >
-              <SlidersHorizontal size={14} /> Filtros e ações em lote
+              <Menu size={14} /> Filtros e ações em lote
             </button>
           </div>
 

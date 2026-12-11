@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { toast } from "sonner";
 import { FileSpreadsheet, Printer, CircleCheck, UserPlus, Trash2, Pencil } from "lucide-react";
+import FilterMenu from "@/components/FilterMenu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import CustomerSignaturePad from "@/components/CustomerSignaturePad";
 import CustomerAddressFields from "@/components/CustomerAddressFields";
@@ -280,26 +281,42 @@ export default function Commissions() {
         <VendorsPanel vendors={vendors} onEdit={editVendor} onDelete={deleteVendor} />
       </div>
 
-      <div className="flex flex-wrap gap-2 mb-3">
-        <select className="lm-input !w-52" value={vendor} onChange={(e) => setVendor(e.target.value)} data-testid="com-vendor">
-          <option value="ALL">Todos vendedores</option>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}
-        </select>
-        <div className="lm-seg">{PERIODS.map(([k, l]) => <button key={k} className={period === k ? "on" : ""} onClick={() => setPeriod(k)} data-testid={`com-period-${k}`}>{l}</button>)}</div>
-        {period === "mes" && (
-          <label className="text-xs font-mono text-neutral-500">
-            Mês das comissões
-            <input
-              type="month"
-              className="lm-input mt-1"
-              value={selectedMonth}
-              onChange={(event) => setSelectedMonth(event.target.value)}
-              data-testid="com-month"
-            />
+      <div className="mb-3">
+        <FilterMenu
+          title="Filtros de comissões"
+          description="Refine por funcionário, período e situação."
+          triggerTestId="com-filter-menu-toggle"
+          contentTestId="com-filters"
+        >
+          <label className="block text-xs">
+            Funcionário
+            <select className="lm-input mt-1 w-full" value={vendor} onChange={(e) => setVendor(e.target.value)} data-testid="com-vendor">
+              <option value="ALL">Todos vendedores</option>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}
+            </select>
           </label>
-        )}
-        <select className="lm-input !w-52" value={paidF} onChange={(e) => setPaidF(e.target.value)} data-testid="com-paid-filter">
-          <option value="all">Pagas e pendentes</option><option value="pending">Só pendentes</option><option value="paid">Só pagas</option>
-        </select>
+          <div>
+            <div className="mb-1 text-xs">Período</div>
+            <div className="lm-seg w-full">{PERIODS.map(([k, l]) => <button key={k} className={period === k ? "on" : ""} onClick={() => setPeriod(k)} data-testid={`com-period-${k}`}>{l}</button>)}</div>
+          </div>
+          {period === "mes" && (
+            <label className="block text-xs font-mono text-neutral-500">
+              Mês das comissões
+              <input
+                type="month"
+                className="lm-input mt-1 w-full"
+                value={selectedMonth}
+                onChange={(event) => setSelectedMonth(event.target.value)}
+                data-testid="com-month"
+              />
+            </label>
+          )}
+          <label className="block text-xs">
+            Situação
+            <select className="lm-input mt-1 w-full" value={paidF} onChange={(e) => setPaidF(e.target.value)} data-testid="com-paid-filter">
+              <option value="all">Pagas e pendentes</option><option value="pending">Só pendentes</option><option value="paid">Só pagas</option>
+            </select>
+          </label>
+        </FilterMenu>
       </div>
 
       <div className="lm-table-wrap overflow-x-auto">

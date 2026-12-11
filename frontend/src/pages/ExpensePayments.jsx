@@ -3,6 +3,7 @@ import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { CheckCircle, FileSpreadsheet, Printer, RotateCcw, Search } from "lucide-react";
+import FilterMenu from "@/components/FilterMenu";
 import {
   filterPayments,
   filterPaymentsByTypes,
@@ -31,9 +32,9 @@ export default function ExpensePayments() {
   const [rows, setRows] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
-  const [typeFilter, setTypeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [selectedMonth, setSelectedMonth] = useState("");
+  const [categoryFilters, setCategoryFilters] = useState(() => Object.fromEntries(
+    Object.keys(TYPE_LABELS).map((type) => [type, { status: "all", month: "" }]),
+  ));
   const [searchTerm, setSearchTerm] = useState("");
   const [printTypes, setPrintTypes] = useState(() => new Set(Object.keys(TYPE_LABELS)));
   const [loading, setLoading] = useState(true);
@@ -61,16 +62,24 @@ export default function ExpensePayments() {
     () => Object.fromEntries(suppliers.map((supplier) => [supplier.id, supplier.name])),
     [suppliers],
   );
-  const filteredRows = useMemo(() => rows.filter((row) => (
-    (typeFilter === "all" || row.type === typeFilter)
-    && (statusFilter === "all" || (statusFilter === "paid" ? row.paid : !row.paid))
-    && (!selectedMonth || String(row.date || "").slice(0, 7) === selectedMonth)
-  )), [rows, typeFilter, statusFilter, selectedMonth]);
+  const filteredRows = useMemo(() => rows.filter((row) => {
+    const filter = categoryFilters[row.type] || { status: "all", month: "" };
+    return (filter.status === "all" || (filter.status === "paid" ? row.paid : !row.paid))
+      && (!filter.month || String(row.date || "").slice(0, 7) === filter.month);
+  }), [rows, categoryFilters]);
   const visibleRows = useMemo(
     () => filterPayments(filteredRows, searchTerm, TYPE_LABELS, supplierById),
     [filteredRows, searchTerm, supplierById],
   );
   const totals = useMemo(() => summarizePayments(visibleRows), [visibleRows]);
+  const activeCategoryFilters = Object.entries(TYPE_LABELS).flatMap(([type, label]) => {
+    const filter = categoryFilters[type];
+    if (!filter || (filter.status === "all" && !filter.month)) return [];
+    const parts = [];
+    if (filter.status !== "all") parts.push(filter.status === "paid" ? "Pagos" : "Pendentes");
+    if (filter.month) parts.push(filter.month);
+    return [`${label}: ${parts.join(", ")}`];
+  });
   const paymentGroups = useMemo(
     () => groupPaymentsByTypeAndStatus(visibleRows, TYPE_LABELS),
     [visibleRows],
@@ -84,6 +93,13 @@ export default function ExpensePayments() {
       ...current.filter((id) => !visibleKeys.has(id)),
       ...(checked ? [...visibleKeys] : []),
     ]);
+  };
+
+  const updateCategoryFilter = (type, key, value) => {
+    setCategoryFilters((current) => ({
+      ...current,
+      [type]: { ...current[type], [key]: value },
+    }));
   };
 
   const updatePaymentStatus = async (paid) => {
@@ -198,7 +214,7 @@ export default function ExpensePayments() {
         thead{display:table-header-group}
       </style></head><body>
       <h1>LOKAL MILITAR — Gastos e pagamentos</h1>
-      <div class="meta">Gerado em ${escapeHtml(new Date().toLocaleString("pt-BR"))} · ${escapeHtml(typeFilter === "all" ? "Todas as categorias" : TYPE_LABELS[typeFilter])} · ${escapeHtml(statusFilter === "all" ? "Pagos e pendentes" : statusFilter === "paid" ? "Pagos" : "Pendentes")}${selectedMonth ? ` · ${escapeHtml(selectedMonth)}` : ""}</div>
+      <div class="meta">Gerado em ${escapeHtml(new Date().toLocaleString("pt-BR"))} · Filtros: ${escapeHtml(activeCategoryFilters.join(" · ") || "Todas as categorias, situações e meses")}</div>
       <div class="summary">
         <div>Total: <strong>${escapeHtml(formatBRL(printTotals.total))}</strong></div>
         <div>Pago: <strong>${escapeHtml(formatBRL(printTotals.paid))}</strong></div>
@@ -227,6 +243,82 @@ export default function ExpensePayments() {
           <p>Consulte despesas e comissões, confira o que está em aberto e registre os pagamentos.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <FilterMenu
+            title="Filtros de gastos"
+            description="Filtre cada categoria por mês e situação."
+            triggerTestId="payments-filter-menu-toggle"
+            contentTestId="payments-filters"
+          >
+              <div>
+                <label className="block text-xs">
+                  Buscar
+                  <div className="relative mt-1">
+                    <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                    <input
+                      type="search"
+                      className="lm-input lm-search-input w-full"
+                      placeholder="Descrição, fornecedor, detalhes..."
+                      value={searchTerm}
+                      onChange={(event) => setSearchTerm(event.target.value)}
+                      data-testid="payments-search"
+                    />
+                  </div>
+                </label>
+                <div className="space-y-3">
+                  {Object.entries(TYPE_LABELS).map(([type, label]) => (
+                    <fieldset key={type} className="rounded border border-neutral-200 p-3">
+                      <legend className="px-1 text-sm font-semibold">{label}</legend>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="text-xs">
+                          Situação
+                          <select
+                            className="lm-input mt-1 w-full"
+                            value={categoryFilters[type].status}
+                            onChange={(event) => updateCategoryFilter(type, "status", event.target.value)}
+                            data-testid={`payments-status-filter-${type}`}
+                          >
+                            <option value="all">Pagos e pendentes</option>
+                            <option value="pending">Pendentes</option>
+                            <option value="paid">Pagas</option>
+                          </select>
+                        </label>
+                        <label className="text-xs">
+                          Mês
+                          <input
+                            type="month"
+                            className="lm-input mt-1 w-full"
+                            value={categoryFilters[type].month}
+                            onChange={(event) => updateCategoryFilter(type, "month", event.target.value)}
+                            data-testid={`payments-month-filter-${type}`}
+                          />
+                        </label>
+                      </div>
+                    </fieldset>
+                  ))}
+                </div>
+                <fieldset className="border-t border-neutral-200 pt-3" data-testid="payments-print-categories">
+                  <legend className="text-xs font-semibold mb-2">Categorias no relatório impresso</legend>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(TYPE_LABELS).map(([type, label]) => (
+                      <label key={type} className="flex items-center gap-2 border border-neutral-200 rounded px-3 py-2 bg-white">
+                        <input
+                          type="checkbox"
+                          checked={printTypes.has(type)}
+                          onChange={(event) => setPrintTypes((current) => {
+                            const next = new Set(current);
+                            if (event.target.checked) next.add(type);
+                            else next.delete(type);
+                            return next;
+                          })}
+                          data-testid={`payments-print-category-${type}`}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              </div>
+          </FilterMenu>
           <button className="lm-btn lm-btn-outline" onClick={exportCsv} disabled={!visibleRows.length} data-testid="payments-csv">
             <FileSpreadsheet size={15} />Exportar CSV
           </button>
@@ -249,61 +341,7 @@ export default function ExpensePayments() {
         ))}
       </section>
 
-      <section className="lokal-panel p-3 mb-3 flex flex-wrap items-end gap-3" data-testid="payments-filters">
-        <label className="text-xs flex-1 min-w-[220px]">
-          Buscar
-          <div className="relative mt-1">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="search"
-              className="lm-input lm-search-input w-full"
-              placeholder="Descrição, fornecedor, detalhes..."
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              data-testid="payments-search"
-            />
-          </div>
-        </label>
-        <label className="text-xs">
-          Categoria
-          <select className="lm-input mt-1" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} data-testid="payments-type-filter">
-            <option value="all">Todas</option>
-            {Object.entries(TYPE_LABELS).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
-          </select>
-        </label>
-        <label className="text-xs">
-          Situação
-          <select className="lm-input mt-1" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} data-testid="payments-status-filter">
-            <option value="all">Pagos e pendentes</option>
-            <option value="pending">Somente pendentes</option>
-            <option value="paid">Somente pagos</option>
-          </select>
-        </label>
-        <label className="text-xs">
-          Mês
-          <input type="month" className="lm-input mt-1" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)} data-testid="payments-month-filter" />
-        </label>
-        <fieldset className="basis-full border-t border-neutral-200 pt-3" data-testid="payments-print-categories">
-          <legend className="text-xs font-semibold mb-2">Categorias no relatório impresso</legend>
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(TYPE_LABELS).map(([type, label]) => (
-              <label key={type} className="flex items-center gap-2 border border-neutral-200 rounded px-3 py-2 bg-white">
-                <input
-                  type="checkbox"
-                  checked={printTypes.has(type)}
-                  onChange={(event) => setPrintTypes((current) => {
-                    const next = new Set(current);
-                    if (event.target.checked) next.add(type);
-                    else next.delete(type);
-                    return next;
-                  })}
-                  data-testid={`payments-print-category-${type}`}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+      <section className="flex flex-wrap gap-2 mb-3" aria-label="Ações de pagamento">
         <button className="lm-btn lm-btn-olive" onClick={() => updatePaymentStatus(true)} disabled={!selectedRows.length || saving} data-testid="payments-mark-paid">
           <CheckCircle size={14} />{saving ? "Salvando..." : `Marcar pagos (${selectedRows.length})`}
         </button>

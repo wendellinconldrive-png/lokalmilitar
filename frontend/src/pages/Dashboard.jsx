@@ -19,6 +19,7 @@ import {
 } from "@/pages/dashboardMonthlyExpenses";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import FilterMenu from "@/components/FilterMenu";
 import useSubmitLock from "@/hooks/useSubmitLock";
 
 const ICONS = { Shirt, Footprints, Package, Award, Shield, Star };
@@ -655,20 +656,27 @@ export default function Dashboard() {
             <DialogTitle className="font-head">Relatório mensal de gastos</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="text-sm">
-                Mês
-                <Input type="month" value={expenseReportMonth} onChange={(event) => setExpenseReportMonth(event.target.value)} data-testid="monthly-expenses-month" />
-              </label>
-              <label className="text-sm">
-                Veículo
-                <select className="lm-input mt-1 min-w-56" value={expenseReportVehicleId} onChange={(event) => setExpenseReportVehicleId(event.target.value)} data-testid="monthly-expenses-vehicle">
-                  <option value="">Todos os veículos</option>
-                  {monthlyExpenseVehicles.map((vehicle) => (
-                    <option key={vehicle.id} value={vehicle.id}>{[vehicle.name, vehicle.model, vehicle.plate].filter(Boolean).join(" · ")}</option>
-                  ))}
-                </select>
-              </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <FilterMenu
+                title="Filtros do relatório mensal"
+                description="Escolha o mês e o veículo do relatório."
+                triggerTestId="monthly-expenses-filter-menu-toggle"
+                contentTestId="monthly-expenses-filters"
+              >
+                <label className="block text-sm">
+                  Mês
+                  <Input type="month" className="mt-1" value={expenseReportMonth} onChange={(event) => setExpenseReportMonth(event.target.value)} data-testid="monthly-expenses-month" />
+                </label>
+                <label className="block text-sm">
+                  Veículo
+                  <select className="lm-input mt-1 w-full" value={expenseReportVehicleId} onChange={(event) => setExpenseReportVehicleId(event.target.value)} data-testid="monthly-expenses-vehicle">
+                    <option value="">Todos os veículos</option>
+                    {monthlyExpenseVehicles.map((vehicle) => (
+                      <option key={vehicle.id} value={vehicle.id}>{[vehicle.name, vehicle.model, vehicle.plate].filter(Boolean).join(" · ")}</option>
+                    ))}
+                  </select>
+                </label>
+              </FilterMenu>
               <button className="lm-btn lm-btn-dark" onClick={loadMonthlyExpenses} disabled={monthlyExpensesLoading} data-testid="refresh-monthly-expenses">
                 {monthlyExpensesLoading ? "CARREGANDO..." : "ATUALIZAR"}
               </button>
