@@ -1515,8 +1515,11 @@ def test_financial_payments_include_expenses_and_commissions_and_update_status(a
         response = admin.get(f"{BASE_URL}/api/finance/payments")
         assert response.status_code == 200, response.text
         payments_by_id = {payment["id"]: payment for payment in response.json()}
-        assert delivery_expense_id not in payments_by_id
+        assert payments_by_id[delivery_expense_id]["amount"] == 150
+        assert payments_by_id[delivery_expense_id]["type"] == "VIAGEM"
+        assert payments_by_id[delivery_expense_id]["description"] == "TEST_Entrega interna"
         assert payments_by_id[expense_id]["amount"] == 50
+        assert payments_by_id[expense_id]["daily_allowance"] == 15
         assert payments_by_id[expense_id]["type"] == "VIAGEM"
         assert payments_by_id[commission_id]["type"] == "COMISSAO"
         assert payments_by_id[commission_id]["amount"] == 8

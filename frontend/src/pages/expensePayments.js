@@ -15,6 +15,35 @@ export const summarizePaymentsByType = (rows, typeLabels) => Object.entries(type
   ),
 }));
 
+export const filterPayments = (rows, search, typeLabels, supplierById = {}) => {
+  const normalize = (value) => String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase();
+  const term = normalize(search).trim();
+  if (!term) return rows;
+
+  return rows.filter((row) => {
+    const searchableValues = [
+      row.date,
+      row.type,
+      typeLabels[row.type],
+      row.description,
+      supplierById[row.third_party],
+      row.third_party,
+      row.details,
+      row.amount,
+      row.daily_allowance,
+      row.paid ? "pago pago em" : "pendente",
+      row.paid_at,
+    ];
+    return normalize(searchableValues.join(" ")).includes(term);
+  });
+};
+
+export const filterPaymentsByTypes = (rows, selectedTypes) =>
+  rows.filter((row) => selectedTypes.has(row.type));
+
 export const groupPaymentsByTypeAndStatus = (rows, typeLabels) => {
   const knownTypes = new Set(Object.keys(typeLabels));
   const types = [

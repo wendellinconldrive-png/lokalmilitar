@@ -1,4 +1,6 @@
 import {
+  filterPayments,
+  filterPaymentsByTypes,
   groupPaymentsByTypeAndStatus,
   summarizePayments,
   summarizePaymentsByType,
@@ -10,6 +12,52 @@ test("payment summary separates paid and pending totals", () => {
     { amount: 40, paid: false },
     { amount: 5 },
   ])).toEqual({ total: 70, paid: 25, pending: 45 });
+});
+
+test("payment search matches descriptions, suppliers, details, categories, and status", () => {
+  const rows = [
+    {
+      id: "1",
+      type: "MANUTENCAO",
+      description: "Troca de óleo",
+      third_party: "supplier-1",
+      details: "Pneu traseiro",
+      amount: 250,
+      daily_allowance: 15,
+      paid: false,
+    },
+    {
+      id: "2",
+      type: "INSUMO",
+      description: "Uniformes",
+      third_party: "supplier-2",
+      details: "Lote militar",
+      amount: 500,
+      paid: true,
+    },
+  ];
+  const typeLabels = {
+    INSUMO: "Insumo",
+    MANUTENCAO: "Manutenção",
+  };
+  const suppliers = { "supplier-1": "Oficina Central", "supplier-2": "Loja Militar" };
+
+  expect(filterPayments(rows, "oleo", typeLabels, suppliers).map((row) => row.id)).toEqual(["1"]);
+  expect(filterPayments(rows, "Oficina", typeLabels, suppliers).map((row) => row.id)).toEqual(["1"]);
+  expect(filterPayments(rows, "manutencao", typeLabels, suppliers).map((row) => row.id)).toEqual(["1"]);
+  expect(filterPayments(rows, "pago", typeLabels, suppliers).map((row) => row.id)).toEqual(["2"]);
+  expect(filterPayments(rows, "15", typeLabels, suppliers).map((row) => row.id)).toEqual(["1"]);
+});
+
+test("print filter keeps only selected payment categories", () => {
+  const rows = [
+    { id: "1", type: "INSUMO", amount: 25 },
+    { id: "2", type: "VIAGEM", amount: 40 },
+    { id: "3", type: "MANUTENCAO", amount: 15 },
+  ];
+
+  expect(filterPaymentsByTypes(rows, new Set(["INSUMO", "MANUTENCAO"])).map((row) => row.id))
+    .toEqual(["1", "3"]);
 });
 
 test("payment summary shows each category separately", () => {
