@@ -672,19 +672,24 @@ export default function Orders({ mode }) {
     )) return;
     setSharingJpeg(true);
     try {
+      const shareMessage = [
+        `Pedido #${printing.number}`,
+        printing.customer_name?.trim(),
+        "Lokal Militar",
+      ].filter(Boolean).join(" · ");
       const blob = await createOrderJpeg();
       const file = new File([blob], `pedido-${printing.number}-lokal-militar.jpg`, { type: "image/jpeg" });
       if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
         downloadOrderJpeg(blob);
-        window.open(`https://wa.me/?text=${encodeURIComponent(`Pedido #${printing.number} - Lokal Militar`)}`, "_blank", "noopener,noreferrer");
+        window.open(`https://wa.me/?text=${encodeURIComponent(shareMessage)}`, "_blank", "noopener,noreferrer");
         setPendingWhatsAppConfirmation(printing);
         toast.info("O JPEG foi salvo. Anexe-o no WhatsApp e volte aqui para confirmar o envio.");
         return;
       }
       await navigator.share({
         files: [file],
-        title: `Pedido #${printing.number} · Lokal Militar`,
-        text: `Pedido #${printing.number} · Lokal Militar`,
+        title: shareMessage,
+        text: shareMessage,
       });
       setPendingWhatsAppConfirmation(printing);
     } catch (error) {
@@ -1021,9 +1026,17 @@ export default function Orders({ mode }) {
                       <MessageCircle size={12} />Já compartilhado
                     </span>
                   ) : (
-                    <span className="text-[10px] text-neutral-500" data-testid={`whatsapp-not-shared-${o.number}`}>
+                    <button
+                      type="button"
+                      className="text-[10px] text-neutral-500 underline decoration-dotted underline-offset-2 hover:text-[#4B5320] disabled:opacity-50"
+                      onClick={() => doPrint(o, "a4")}
+                      disabled={Boolean(loadingPrintOrderId)}
+                      aria-label={`Enviar pedido #${o.number} pelo WhatsApp`}
+                      title="Abrir tela de envio pelo WhatsApp"
+                      data-testid={`whatsapp-not-shared-${o.number}`}
+                    >
                       Não compartilhado
-                    </span>
+                    </button>
                   )}
                 </td>
                 <td className="flex gap-1 py-2 flex-wrap">
