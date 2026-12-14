@@ -14,6 +14,13 @@ test("payment summary separates paid and pending totals", () => {
   ])).toEqual({ total: 70, paid: 25, pending: 45 });
 });
 
+test("payment summary rounds floating point totals to cents", () => {
+  expect(summarizePayments([
+    { amount: 0.1, paid: true },
+    { amount: 0.2, paid: false },
+  ])).toEqual({ total: 0.3, paid: 0.1, pending: 0.2 });
+});
+
 test("payment search matches descriptions, suppliers, details, categories, and status", () => {
   const rows = [
     {

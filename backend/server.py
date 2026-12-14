@@ -77,6 +77,10 @@ RESET_GROUPS = {
     "day_closures": "Relatórios de fechamento do dia",
     "dashboard_events": "Anotações do painel e pendências arquivadas",
 }
+BUSINESS_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+
+def money(value: Any) -> float:
+    return round(float(value or 0), 2)
 
 # ---------- DB ----------
 mongo_url = os.environ['MONGO_URL']
@@ -469,8 +473,8 @@ class Product(BaseModel):
     subcategory_id: Optional[str] = None
     color: Optional[str] = None
     brand: Optional[str] = None
-    cost: float = 0
-    price: float = 0
+    cost: float = Field(default=0, ge=0, allow_inf_nan=False)
+    price: float = Field(default=0, ge=0, allow_inf_nan=False)
     commission: float = Field(default=1, ge=0, allow_inf_nan=False)
     shelf: Optional[str] = None
     photo_url: Optional[str] = None
@@ -532,8 +536,8 @@ class Order(BaseModel):
     exchanged_items: List[ReturnItem] = []
     original_order_id: Optional[str] = None  # for troca/dev vinculada
     avulsa: bool = False
-    discount: float = 0
-    total: float = 0
+    discount: float = Field(default=0, ge=0, allow_inf_nan=False)
+    total: float = Field(default=0, ge=0, allow_inf_nan=False)
     payment: str = "PIX"
     notes: Optional[str] = None
     expected_date: Optional[str] = None
@@ -1322,9 +1326,9 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
             "type": expense.get("type") or "INSUMO",
             "date": expense.get("date") or "",
             "description": expense.get("description") or "",
-            "amount": sum(float(expense.get(field) or 0) for field in (
+            "amount": money(sum(float(expense.get(field) or 0) for field in (
                 "amount", "fuel_cost", "toll_cost", "daily_allowance"
-            )),
+            ))),
             "daily_allowance": float(expense.get("daily_allowance") or 0),
             "paid": bool(expense.get("paid", False)),
             "paid_at": expense.get("paid_at"),
@@ -1654,6 +1658,8 @@ async def reconcile_stock(payload: StockCountRequest, user: dict = Depends(get_c
         current_quantity = float(size.get("stock", 0))
         validated_items.append((item, product, current_quantity))
 
+    applied = []
+    movement_ids = []
     updated = 0
     for item, product, current_quantity in validated_items:
         difference = item.quantity - current_quantity
@@ -1668,24 +1674,51 @@ async def reconcile_stock(payload: StockCountRequest, user: dict = Depends(get_c
             {"$set": {"sizes.$.stock": item.quantity}},
         )
         if not result.matched_count:
+            for applied_item in reversed(applied):
+                await db.products.update_one(
+                    {
+                        "id": applied_item["product_id"],
+                        "sizes": {"$elemMatch": {"size": applied_item["size"]}},
+                    },
+                    {"$set": {"sizes.$.stock": applied_item["current_quantity"]}},
+                )
+            if movement_ids:
+                await db.stock_movements.delete_many({"id": {"$in": movement_ids}})
             raise HTTPException(
                 409,
                 f"O estoque de {product.get('name')} tamanho {item.size} mudou durante a conferência. "
                 f"{updated} ajuste(s) anterior(es) já foram aplicados; atualize os dados e confira novamente.",
             )
 
-        await db.stock_movements.insert_one({
-            "id": new_id(),
-            "product_id": product["id"],
-            "product_name": product.get("name"),
-            "sku": product.get("sku"),
+        movement_id = new_id()
+        try:
+            await db.stock_movements.insert_one({
+                "id": movement_id,
+                "product_id": product["id"],
+                "product_name": product.get("name"),
+                "sku": product.get("sku"),
+                "size": item.size,
+                "stock_size": item.size,
+                "qty": abs(difference),
+                "kind": "ENTRADA" if difference > 0 else "SAIDA",
+                "reason": "Ajuste por conferência de estoque",
+                "order_id": None,
+                "created_at": now_iso(),
+            })
+        except Exception:
+            await db.products.update_one(
+                {
+                    "id": item.product_id,
+                    "sizes": {"$elemMatch": {"size": item.size}},
+                },
+                {"$set": {"sizes.$.stock": current_quantity}},
+            )
+            raise
+        movement_ids.append(movement_id)
+        applied.append({
+            "product_id": item.product_id,
             "size": item.size,
-            "stock_size": item.size,
-            "qty": abs(difference),
-            "kind": "ENTRADA" if difference > 0 else "SAIDA",
-            "reason": "Ajuste por conferência de estoque",
-            "order_id": None,
-            "created_at": now_iso(),
+            "current_quantity": current_quantity,
         })
         updated += 1
 
@@ -1814,8 +1847,11 @@ async def _validate_order_stock(order: dict):
         if not item.get("product_id"):
             raise HTTPException(400, "Selecione um produto para todos os itens do pedido")
         quantity = float(item.get("qty", 1))
-        if quantity <= 0:
+        if not math.isfinite(quantity) or quantity <= 0:
             raise HTTPException(400, "A quantidade dos itens deve ser maior que zero")
+        unit_price = float(item.get("unit_price", 0))
+        if not math.isfinite(unit_price) or unit_price < 0:
+            raise HTTPException(400, "O preço unitário deve ser um valor não negativo")
         product = products_by_id.get(item.get("product_id"))
         if not product:
             raise HTTPException(400, f"Produto do pedido não encontrado: {item.get('name') or item.get('product_id')}")
@@ -2232,11 +2268,14 @@ async def create_order(payload: dict, user: dict = Depends(get_current_user)):
         payload["vendor_name"] = user.get("name")
     # compute totals
     items = payload.get("items", [])
-    subtotal = sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items)
+    subtotal = money(sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items))
     for it in items:
-        it["subtotal"] = float(it.get("qty", 1)) * float(it.get("unit_price", 0))
-    discount = float(payload.get("discount", 0))
-    payload["total"] = max(0, subtotal - discount)
+        it["subtotal"] = money(float(it.get("qty", 1)) * float(it.get("unit_price", 0)))
+    discount = money(payload.get("discount", 0))
+    if not math.isfinite(discount) or discount < 0:
+        raise HTTPException(400, "O desconto deve ser um valor não negativo")
+    payload["discount"] = discount
+    payload["total"] = money(max(0, subtotal - discount))
     obj = Order(**payload)
     doc = obj.model_dump()
     if doc["status"] == "Separado":
@@ -2296,12 +2335,15 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
     payload.pop("separated_at", None)
     payload.pop("stock_applied", None)
     items = payload.get("items", old.get("items", []))
-    subtotal = sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items)
+    subtotal = money(sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items))
     for it in items:
-        it["subtotal"] = float(it.get("qty", 1)) * float(it.get("unit_price", 0))
+        it["subtotal"] = money(float(it.get("qty", 1)) * float(it.get("unit_price", 0)))
     payload["items"] = items
-    discount = float(payload.get("discount", old.get("discount", 0)))
-    payload["total"] = max(0, subtotal - discount)
+    discount = money(payload.get("discount", old.get("discount", 0)))
+    if not math.isfinite(discount) or discount < 0:
+        raise HTTPException(400, "O desconto deve ser um valor não negativo")
+    payload["discount"] = discount
+    payload["total"] = money(max(0, subtotal - discount))
     candidate = {**old, **payload}
     if "items" in payload or "returned_items" in payload:
         await _validate_order_stock(candidate)
@@ -3125,8 +3167,6 @@ async def reset_data(payload: DataResetInput, user: dict = Depends(require_admin
     }
 
 # ---------- Dashboard summary ----------
-BUSINESS_TIMEZONE = ZoneInfo("America/Sao_Paulo")
-
 def _business_date(value: Any) -> Optional[str]:
     if not value:
         return None
@@ -3176,7 +3216,7 @@ async def _build_day_closure(day: str, user: dict, existing: Optional[dict] = No
         "already_closed": bool(existing),
         "summary": {
             "orders_count": len(day_orders),
-            "orders_total": sum(float(order.get("total") or 0) for order in day_orders),
+            "orders_total": money(sum(float(order.get("total") or 0) for order in day_orders)),
             "stock_movements_count": len(day_movements),
             "stock_out_quantity": sum(
                 abs(float(movement.get("qty") or 0))
@@ -3189,13 +3229,13 @@ async def _build_day_closure(day: str, user: dict, existing: Optional[dict] = No
                 if movement.get("kind") == "ENTRADA" and movement.get("order_id")
             ),
             "expenses_count": len(day_expenses),
-            "expenses_total": sum(
+            "expenses_total": money(sum(
                 float(expense.get("amount") or 0)
                 + float(expense.get("fuel_cost") or 0)
                 + float(expense.get("toll_cost") or 0)
                 + float(expense.get("daily_allowance") or 0)
                 for expense in day_expenses
-            ),
+            )),
         },
         "orders": day_orders,
         "stock_movements": day_movements,
@@ -3335,6 +3375,7 @@ def _read_backup_archive(backup_file) -> dict:
                 manifest.get("format") != "MongoDB Extended JSON"
                 or not isinstance(collection_names, list)
                 or "settings" not in collection_names
+                or "users" not in collection_names
             ):
                 raise ValueError("Manifesto de backup inválido")
             if len(collection_names) != len(set(collection_names)):
@@ -3393,8 +3434,11 @@ async def restore_day_backup(
         set(existing_names) | set(collections)
     ) - {"backups", "fs.files", "fs.chunks", "offline_idempotency"}
     collection_names = {name for name in collection_names if not name.startswith("system.")}
+    snapshot = {}
 
     try:
+        for name in collection_names:
+            snapshot[name] = await db[name].find({}).to_list(None)
         for name in collection_names:
             await db[name].delete_many({})
             documents = collections.get(name, [])
@@ -3402,9 +3446,16 @@ async def restore_day_backup(
                 await db[name].insert_many(documents)
     except Exception as error:
         logger.exception("Falha ao restaurar backup")
+        try:
+            for name, documents in snapshot.items():
+                await db[name].delete_many({})
+                if documents:
+                    await db[name].insert_many(documents)
+        except Exception:
+            logger.exception("Falha ao reverter restauração parcial do backup")
         raise HTTPException(
             status_code=500,
-            detail="Falha ao restaurar os dados. A restauração pode estar incompleta; tente novamente com o arquivo original.",
+            detail="Falha ao restaurar os dados. Os dados anteriores foram revertidos automaticamente; tente novamente.",
         ) from error
 
     return {
@@ -3507,7 +3558,7 @@ async def confirm_dashboard_day_closure(user: dict = Depends(require_admin)):
 
 @api.get("/dashboard")
 async def dashboard(user: dict = Depends(get_current_user), days: int = Query(7, ge=7, le=30)):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(BUSINESS_TIMEZONE)
     today = now.strftime("%Y-%m-%d")
     cur_month = now.strftime("%Y-%m")
     next_month = (now.replace(day=28) + timedelta(days=4)).replace(day=1).strftime("%Y-%m")
@@ -3560,13 +3611,13 @@ async def dashboard(user: dict = Depends(get_current_user), days: int = Query(7,
     orders_today = [o for o in orders if (o.get("created_at", "") or "").startswith(today)]
     pending = [o for o in orders if o.get("status") in ("Orçamento", "Anotado", "Aprovado", "Separado")]
     # commission month
-    com_month = sum(c.get("amount", 0) for c in coms if (c.get("created_at", "") or "").startswith(cur_month))
+    com_month = money(sum(c.get("amount", 0) for c in coms if (c.get("created_at", "") or "").startswith(cur_month)))
     # expenses month
     month_exps = [e for e in exps if (e.get("date", "") or "").startswith(cur_month)]
-    exp_month = sum(
+    exp_month = money(sum(
         e.get("amount", 0) + e.get("fuel_cost", 0) + e.get("toll_cost", 0) + e.get("daily_allowance", 0)
         for e in month_exps
-    )
+    ))
     insumos_month = sum(e.get("amount", 0) for e in month_exps if e.get("type") == "INSUMO")
     manut_month = sum(e.get("amount", 0) for e in month_exps if e.get("type") == "MANUTENCAO")
     manut_alerts = sum(1 for e in exps if e.get("type") == "MANUTENCAO" and e.get("next_review_date") and e["next_review_date"][:10] <= soon)

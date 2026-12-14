@@ -72,7 +72,7 @@ export const summarizeCommissionReport = (rows) => rows.reduce((summary, row) =>
   discountedReturnUnits: summary.discountedReturnUnits + row.discountedReturnUnits,
   zeroCommissionOrders: summary.zeroCommissionOrders + (Number(row.commission.amount || 0) <= 0 ? 1 : 0),
   commissionableUnits: summary.commissionableUnits + row.commissionableUnits,
-  commissionTotal: summary.commissionTotal + Number(row.commission.amount || 0),
+  commissionTotal: Math.round((summary.commissionTotal + Number(row.commission.amount || 0)) * 100) / 100,
 }), {
   ordersAnalyzed: 0,
   soldUnits: 0,

@@ -3,6 +3,9 @@ export const summarizePayments = (rows) => rows.reduce((summary, row) => {
   summary.total += amount;
   if (row.paid) summary.paid += amount;
   else summary.pending += amount;
+  summary.total = Math.round(summary.total * 100) / 100;
+  summary.paid = Math.round(summary.paid * 100) / 100;
+  summary.pending = Math.round(summary.pending * 100) / 100;
   return summary;
 }, { total: 0, paid: 0, pending: 0 });
 

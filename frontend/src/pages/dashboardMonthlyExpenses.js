@@ -168,6 +168,12 @@ export const summarizeExpenses = (expenses) => expenses.reduce((summary, expense
     summary.deliveryOther += amount + dailyAllowance;
   }
   summary.total += amount + fuel + toll + dailyAllowance;
+  summary.supplies = Math.round(summary.supplies * 100) / 100;
+  summary.maintenance = Math.round(summary.maintenance * 100) / 100;
+  summary.fuel = Math.round(summary.fuel * 100) / 100;
+  summary.tolls = Math.round(summary.tolls * 100) / 100;
+  summary.deliveryOther = Math.round(summary.deliveryOther * 100) / 100;
+  summary.total = Math.round(summary.total * 100) / 100;
   return summary;
 }, {
   supplies: 0,
