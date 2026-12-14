@@ -6,6 +6,7 @@ const ORDER_DISASSEMBLY_KINDS = new Set([
   "MONTAGEM_SAIDA",
   "MONTAGEM_ENTRADA",
 ]);
+const STOCK_RECONCILIATION_REASON = "Ajuste por conferência de estoque";
 
 const itemKey = (orderId, productId, size) => JSON.stringify([orderId, productId, size]);
 const quantitiesMatch = (first, second) => Math.abs(first - second) < 1e-9;
@@ -110,7 +111,10 @@ export const getStockHistoryRows = (movements, orders) => {
     });
   });
 
-  return [...rows.values()].sort((first, second) => (
+  return [...rows.values()].map((row) => ({
+    ...row,
+    historyKind: row.reason === STOCK_RECONCILIATION_REASON ? "BALANCO" : row.kind,
+  })).sort((first, second) => (
     (second.created_at || "").localeCompare(first.created_at || "")
   ));
 };

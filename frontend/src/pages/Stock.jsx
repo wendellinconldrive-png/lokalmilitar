@@ -17,12 +17,14 @@ const KIND_STYLE = {
   MONTAGEM_SAIDA: "bg-orange-100 text-orange-800", MONTAGEM_ENTRADA: "bg-blue-100 text-blue-800",
   SEM_BAIXA: "bg-amber-200 text-amber-950",
   DEVOLVIDO: "bg-yellow-100 text-yellow-900",
+  BALANCO: "bg-blue-100 text-blue-800",
 };
 const KIND_LABEL = {
   DESMONTAGEM_SAIDA: "Desmont. (−)", DESMONTAGEM_ENTRADA: "Desmont. (+)",
   MONTAGEM_SAIDA: "Montagem (−)", MONTAGEM_ENTRADA: "Montagem (+)",
   SEM_BAIXA: "Sem baixa",
   DEVOLVIDO: "Devolvido",
+  BALANCO: "Balanço",
 };
 const BLANK = { product_id: "", size: "", qty: 1, nf: "", reason: "", kind: "ENTRADA" };
 const BLANK_ENTRY_ITEM = { product_id: "", size: "", qty: 1 };
@@ -517,7 +519,7 @@ export default function Stock() {
               {movs.map((m) => (
                 <tr key={m.id}>
                   <td className="text-xs whitespace-nowrap">{formatDate(m.created_at)}</td>
-                  <td><span className={`badge ${KIND_STYLE[m.kind] || "bg-neutral-200"}`}>{KIND_LABEL[m.kind] || m.kind}</span></td>
+                  <td><span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span></td>
                   <td className="font-head">{m.product_name}{m.order_id && <button className="ml-2 inline-flex items-center gap-1 text-xs underline" onClick={() => printOrder(m.order_id)} title="Abrir impressão A4 do pedido"><ExternalLink size={12} />Pedido #{m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}</button>}</td>
                   <td><span className="chip">{m.size}</span></td>
                   <td>{m.qty}{m.groupedCount > 1 && <div className="text-xs text-neutral-500">{m.groupedCount} movimentações</div>}</td>

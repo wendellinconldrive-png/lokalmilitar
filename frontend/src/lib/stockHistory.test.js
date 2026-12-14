@@ -182,4 +182,39 @@ describe("getStockHistoryRows", () => {
       expect.objectContaining({ id: "manual-entry", kind: "ENTRADA", qty: 3 }),
     ]));
   });
+
+  it("labels stock reconciliation movements as balance without changing their direction", () => {
+    const rows = getStockHistoryRows([
+      {
+        id: "reconciliation-entry",
+        product_id: "product-1",
+        product_name: "Bota",
+        size: "42",
+        kind: "ENTRADA",
+        qty: 2,
+        reason: "Ajuste por conferência de estoque",
+      },
+      {
+        id: "reconciliation-exit",
+        product_id: "product-2",
+        product_name: "Calça",
+        size: "M",
+        kind: "SAIDA",
+        qty: 1,
+        reason: "Ajuste por conferência de estoque",
+      },
+      {
+        id: "manual-entry",
+        kind: "ENTRADA",
+        qty: 1,
+        reason: "Compra",
+      },
+    ], []);
+
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "reconciliation-entry", kind: "ENTRADA", historyKind: "BALANCO" }),
+      expect.objectContaining({ id: "reconciliation-exit", kind: "SAIDA", historyKind: "BALANCO" }),
+      expect.objectContaining({ id: "manual-entry", kind: "ENTRADA", historyKind: "ENTRADA" }),
+    ]));
+  });
 });
