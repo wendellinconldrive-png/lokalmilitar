@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, Search, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -165,9 +165,10 @@ export default function Orders({ mode }) {
     navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: null });
   }, [location.hash, location.pathname, location.search, navigate, newOrderShortcut, openNew]);
   const today = localDateValue();
-  const activeOrderFilterCount = [filterDateFrom, filterDateTo, filterOrderNumber, filterWhatsapp].filter(Boolean).length
+  const activeOrderFilterCount = [filterCustomer, filterStatus, filterDateFrom, filterDateTo, filterOrderNumber, filterWhatsapp].filter(Boolean).length
     + (orderFilterMode !== "all" ? 1 : 0);
   const clearOrderFilters = () => {
+    setFilterCustomer(""); setFilterStatus("");
     setFilterDateFrom(""); setFilterDateTo(""); setFilterOrderNumber(""); setFilterWhatsapp("");
     setOrderFilterMode("all");
   };
@@ -877,15 +878,6 @@ export default function Orders({ mode }) {
           </Dialog>
 
           <div className="lm-toolbar">
-            <div className="lm-search relative">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
-              <input type="search" className="lm-input lm-search-input w-full" placeholder="Buscar cliente..." aria-label="Buscar cliente" value={filterCustomer} onChange={(event) => setFilterCustomer(event.target.value)} data-testid="order-filter-customer" />
-            </div>
-            <select className="lm-input w-auto" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)} aria-label="Status dos pedidos" data-testid="order-filter-status">
-              <option value="">Todos os status</option>
-              <option value="not_completed">Não entregues ou retirados</option>
-              {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
-            </select>
             <button
               type="button"
               className="lm-btn lm-btn-outline"
@@ -914,6 +906,16 @@ export default function Orders({ mode }) {
           )}
         </div>
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <label className="text-xs">Cliente
+            <input type="search" className="input mt-1" placeholder="Buscar cliente..." value={filterCustomer} onChange={(event) => setFilterCustomer(event.target.value)} data-testid="order-filter-customer" />
+          </label>
+          <label className="text-xs">Status
+            <select className="input mt-1" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)} data-testid="order-filter-status">
+              <option value="">Todos os status</option>
+              <option value="not_completed">Não entregues ou retirados</option>
+              {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+          </label>
           <label className="text-xs">Visualização
             <select className="input mt-1" value={orderFilterMode} onChange={(event) => setOrderFilterMode(event.target.value)} data-testid="order-filter-mode">
               <option value="today_and_separated">Hoje + anotados/separados de outros dias</option>
