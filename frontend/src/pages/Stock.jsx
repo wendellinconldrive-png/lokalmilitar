@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
@@ -103,6 +103,7 @@ export default function Stock() {
   const [params] = useSearchParams();
   const [tab, setTab] = useState("posicao");
   const [q, setQ] = useState("");
+  const deferredQ = useDeferredValue(q);
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const [cat, setCat] = useState(params.get("cat") || "");
   const [subcategory, setSubcategory] = useState("");
@@ -153,8 +154,9 @@ export default function Stock() {
     id: `${p.id}:${s.size}`, product_id: p.id, sku: p.sku, name: p.name, cat: catMap[p.category_id] || "-", subcategory_id: p.subcategory_id || "", subcategory: catMap[p.subcategory_id] || "", size: s.size, stock: Number(s.stock || 0),
     min: Number(s.stock_min || 0), cost: p.cost, price: p.price, shelf: p.shelf,
   }))), [products, catMap]);
-  const rows = allRows.filter((r) => (!cat || r.cat === cat) && (!subcategory || r.subcategory_id === subcategory) && (!onlyLow || (r.min > 0 && r.stock <= r.min))
-    && (!q || (r.name + r.sku + r.size).toLowerCase().includes(q.toLowerCase())));
+  const rows = useMemo(() => allRows.filter((r) => (!cat || r.cat === cat) && (!subcategory || r.subcategory_id === subcategory) && (!onlyLow || (r.min > 0 && r.stock <= r.min))
+    && (!deferredQ || (r.name + r.sku + r.size).toLowerCase().includes(deferredQ.toLowerCase()))),
+  [allRows, cat, subcategory, onlyLow, deferredQ]);
   const groupedRows = useMemo(() => {
     const groups = new Map();
     rows.forEach((row) => {

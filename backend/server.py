@@ -4213,6 +4213,19 @@ async def startup():
     await db.google_calendar_oauth_states.create_index("expires_at", expireAfterSeconds=0)
     await db.push_subscriptions.create_index("user_id")
     await db.push_notification_deliveries.create_index("sent_at", expireAfterSeconds=60 * 60 * 24 * 60)
+    # Buscas por id (find_one/update_one/delete_one) e filtros frequentes:
+    # sem índice, cada uma varre a coleção inteira conforme ela cresce.
+    for _collection in ("orders", "customers", "vendors", "vehicles", "expenses",
+                        "commissions", "stock_movements", "dashboard_events",
+                        "categories", "suppliers", "size_grids", "backups", "users"):
+        await db[_collection].create_index("id")
+    await db.orders.create_index([("status", 1), ("created_at", -1)])
+    await db.orders.create_index("customer_id")
+    await db.commissions.create_index([("vendor_id", 1), ("created_at", -1)])
+    await db.commissions.create_index("order_id")
+    await db.stock_movements.create_index([("product_id", 1), ("created_at", -1)])
+    await db.expenses.create_index([("type", 1), ("date", -1)])
+    await db.dashboard_events.create_index([("event_date", -1), ("created_at", -1)])
     await db.audit_logs.create_index("created_at")
     await db.audit_logs.create_index("expires_at", expireAfterSeconds=0)
     await db.auth_rate_limits.create_index("expires_at", expireAfterSeconds=0)
