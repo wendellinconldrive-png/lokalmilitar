@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import PageLoading from "@/components/PageLoading";
 import { useNavigate } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import {
@@ -510,8 +511,15 @@ export default function Dashboard() {
     }
   });
 
-  if (error) return <div className="font-mono" role="alert">{error}</div>;
-  if (!data) return <div className="font-mono">Carregando operação...</div>;
+  if (error) return (
+    <div className="lm-card p-6 text-center" role="alert">
+      <p className="text-red-700 mb-4">{error}</p>
+      <button type="button" className="lm-btn lm-btn-dark" onClick={() => window.location.reload()} data-testid="dashboard-retry">
+        Tentar novamente
+      </button>
+    </div>
+  );
+  if (!data) return <PageLoading />;
 
   const tiles = Object.entries(data.totals_by_cat).map(([name, v]) => ({ name, ...v, icon: cats.find((c) => c.name === name)?.icon }));
   const chartData = data.chart.map((d) => ({ label: d.date.slice(8, 10) + "/" + d.date.slice(5, 7), vendas: d.value }));

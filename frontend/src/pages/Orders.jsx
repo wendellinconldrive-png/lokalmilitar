@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useState, useMemo, useRef } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import html2canvas from "html2canvas";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
@@ -63,6 +62,7 @@ export default function Orders({ mode }) {
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
   const [filterCustomer, setFilterCustomer] = useState("");
+  const deferredFilterCustomer = useDeferredValue(filterCustomer);
   const [filterOrderNumber, setFilterOrderNumber] = useState("");
   const [filterStatus, setFilterStatus] = useState(isTrocas ? "" : "not_completed");
   const [filterWhatsapp, setFilterWhatsapp] = useState("");
@@ -173,7 +173,7 @@ export default function Orders({ mode }) {
     ) return false;
     if (filterDateFrom && createdDate < filterDateFrom) return false;
     if (filterDateTo && createdDate > filterDateTo) return false;
-    if (filterCustomer && !String(order.customer_name || "").toLocaleLowerCase().includes(filterCustomer.toLocaleLowerCase())) return false;
+    if (deferredFilterCustomer && !String(order.customer_name || "").toLocaleLowerCase().includes(deferredFilterCustomer.toLocaleLowerCase())) return false;
     if (filterOrderNumber && !String(order.number).includes(filterOrderNumber.trim())) return false;
     if (!isTrocas && filterStatus === "not_completed" && isCompletedOrder(order)) return false;
     if (filterStatus && filterStatus !== "not_completed" && order.status !== filterStatus) return false;
@@ -181,7 +181,7 @@ export default function Orders({ mode }) {
     if (!isTrocas && filterWhatsapp === "not_shared" && order.whatsapp_shared_at) return false;
     return true;
   }), [
-    filterCustomer,
+    deferredFilterCustomer,
     filterDateFrom,
     filterDateTo,
     filterOrderNumber,
@@ -197,7 +197,7 @@ export default function Orders({ mode }) {
     const fulfilledDate = localDateFromValue(order.fulfilled_at || order.created_at);
     if (filterDateFrom && fulfilledDate < filterDateFrom) return [];
     if (filterDateTo && fulfilledDate > filterDateTo) return [];
-    if (filterCustomer && !String(order.customer_name || "").toLocaleLowerCase().includes(filterCustomer.toLocaleLowerCase())) return [];
+    if (deferredFilterCustomer && !String(order.customer_name || "").toLocaleLowerCase().includes(deferredFilterCustomer.toLocaleLowerCase())) return [];
     if (filterOrderNumber && !String(order.number).includes(filterOrderNumber.trim())) return [];
     if (filterStatus && order.status !== filterStatus) return [];
     return (order.returned_items || []).map((item, index) => ({
@@ -210,7 +210,7 @@ export default function Orders({ mode }) {
       status: order.status,
       id: `${order.id}:${index}`,
     }));
-  }), [filterCustomer, filterDateFrom, filterDateTo, filterOrderNumber, filterStatus, orders]);
+  }), [deferredFilterCustomer, filterDateFrom, filterDateTo, filterOrderNumber, filterStatus, orders]);
   const exchangeReturnRecords = useMemo(() => {
     const representedOrderIds = new Set(completedOrderReturns.map((item) => item.order_id));
     const pendingExchangeRecords = shownOrders
@@ -238,7 +238,7 @@ export default function Orders({ mode }) {
   useEffect(() => {
     setSelectedOrderIds([]);
   }, [
-    filterCustomer,
+    deferredFilterCustomer,
     filterDateFrom,
     filterDateTo,
     filterOrderNumber,
@@ -599,6 +599,8 @@ export default function Orders({ mode }) {
     if (!jpegTargetRef.current) throw new Error("Pré-visualização A4 indisponível");
     if (document.fonts?.ready) await document.fonts.ready;
     const element = jpegTargetRef.current;
+    // Biblioteca pesada, usada só ao gerar a imagem do pedido: baixa sob demanda.
+    const { default: html2canvas } = await import("html2canvas");
     const content = await html2canvas(element, {
       scale: 2,
       width: element.scrollWidth,

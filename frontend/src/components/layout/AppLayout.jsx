@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, NavLink, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import BrandMark from "@/components/BrandMark";
+import PageLoading from "@/components/PageLoading";
 import { api } from "@/lib/api";
 import { downloadCurrentBackup, formatBackupDestination } from "@/lib/localBackups";
 import { enablePushNotifications, isInstalledApp, isIosDevice, isMobileDevice } from "@/lib/pushNotifications";
@@ -225,7 +226,7 @@ export default function AppLayout() {
     return () => window.clearInterval(timer);
   }, [user?.id, user?.role, logout]);
 
-  if (user === undefined) return <div className="p-8 font-mono">Carregando...</div>;
+  if (user === undefined) return <div className="p-4 md:p-8" style={{ background: "var(--system-bg-color)", minHeight: "100vh" }}><PageLoading /></div>;
   if (user === null) return <Navigate to="/login" replace />;
 
   return (
@@ -339,7 +340,7 @@ export default function AppLayout() {
       </Dialog>
       {/* Mobile top bar */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-[#111] text-white flex items-center justify-between px-3 h-12 no-print">
-        <button onClick={()=>setOpen(!open)} data-testid="mobile-menu-toggle">
+        <button onClick={()=>setOpen(!open)} aria-label={open ? "Fechar menu" : "Abrir menu"} aria-expanded={open} data-testid="mobile-menu-toggle">
           {open ? <X size={20}/> : <Menu size={20}/>}
         </button>
         <div className="lokal-stencil text-sm">LOKAL MILITAR</div>
@@ -383,7 +384,9 @@ export default function AppLayout() {
       </aside>
 
       <main className="flex-1 p-4 md:p-6 pt-16 md:pt-6" style={{ background: "var(--system-bg-color)" }}>
-        <Outlet />
+        <Suspense fallback={<PageLoading />}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );

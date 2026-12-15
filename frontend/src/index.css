@@ -270,3 +270,19 @@ select option:checked, select option:focus, select option:hover {
     font-size: 16px !important;
   }
 }
+
+/* Skeleton de carregamento (telas e tabelas) */
+.lm-skeleton {
+  border-radius: 6px;
+  background: linear-gradient(100deg, var(--chip) 40%, color-mix(in srgb, var(--chip) 55%, #ffffff) 50%, var(--chip) 60%);
+  background-size: 200% 100%;
+  animation: lm-skeleton-pulse 1.2s ease-in-out infinite;
+}
+@keyframes lm-skeleton-pulse {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lm-skeleton { animation: none; }
+  .lokal-tile, .lm-btn, .lm-table tbody tr { transition: none; }
+}
