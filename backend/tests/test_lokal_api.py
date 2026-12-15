@@ -64,9 +64,9 @@ class TestOpenAccess:
         assert response.status_code == 200
         assert response.json()["id"] == "public-access"
 
-    def test_login_endpoint_is_removed(self):
+    def test_login_rejects_invalid_credentials(self):
         response = requests.post(f"{BASE_URL}/api/auth/login", json={"email": "x@example.com", "password": "x"})
-        assert response.status_code == 404
+        assert response.status_code == 401
 
 
 class TestBackupRestore:
@@ -112,13 +112,13 @@ class TestBackupRestore:
 class TestUsers:
     def test_vendor_flow(self, admin):
         email = f"test_vend_{uuid.uuid4().hex[:6]}@lokal.com"
-        r = admin.post(f"{BASE_URL}/api/auth/users", json={"email": email, "password": "vend123", "name": "TEST_Vend", "role": "vendedor"})
+        r = admin.post(f"{BASE_URL}/api/auth/users", json={"email": email, "password": "vend12345678", "name": "TEST_Vend", "role": "vendedor"})
         assert r.status_code == 200, r.text
         uid = r.json()["id"]
         CREATED["users"].append(uid)
         dup = admin.post(f"{BASE_URL}/api/auth/users", json={"email": email, "password": "x", "name": "x"})
         assert dup.status_code == 400
-        c = requests.post(f"{BASE_URL}/api/auth/users", json={"email": "test_x@x.com", "password": "x", "name": "x"})
+        c = requests.post(f"{BASE_URL}/api/auth/users", json={"email": "test_x@x.com", "password": "test12345678", "name": "x"})
         assert c.status_code == 200
         CREATED["users"].append(c.json()["id"])
         d = requests.delete(f"{BASE_URL}/api/auth/users/{uid}")
@@ -883,7 +883,7 @@ class TestOrders:
             f"{BASE_URL}/api/auth/users",
             json={
                 "email": f"test_assinatura_{uuid.uuid4().hex[:8]}@lokal.com",
-                "password": "vend123",
+                "password": "vend12345678",
                 "name": "TEST_Vendedor",
                 "role": "vendedor",
             },
@@ -892,7 +892,7 @@ class TestOrders:
         CREATED["users"].append(created_user.json()["id"])
         login = requests.post(
             f"{BASE_URL}/api/auth/login",
-            json={"email": created_user.json()["email"], "password": "vend123"},
+            json={"email": created_user.json()["email"], "password": "vend12345678"},
         )
         assert login.status_code == 200, login.text
         vendor = requests.Session()
@@ -1876,7 +1876,7 @@ def test_vendor_login_assignment(admin):
             f"{BASE_URL}/api/auth/users",
             json={
                 "email": f"test_vinculo_{uuid.uuid4().hex[:6]}@lokal.com",
-                "password": "seller1234",
+                "password": "seller123456",
                 "name": "TEST_Vendedor_Login",
                 "role": "vendedor",
                 "vendor_id": vendor_id,
@@ -1890,7 +1890,7 @@ def test_vendor_login_assignment(admin):
             f"{BASE_URL}/api/auth/users",
             json={
                 "email": f"test_vinculo_dup_{uuid.uuid4().hex[:6]}@lokal.com",
-                "password": "seller1234",
+                "password": "seller123456",
                 "name": "TEST_Vendedor_Duplicado",
                 "role": "vendedor",
                 "vendor_id": vendor_id,
@@ -1973,7 +1973,7 @@ def test_seller_can_archive_dashboard_announcement_from_pending(admin):
         f"{BASE_URL}/api/auth/users",
         json={
             "email": f"test_archive_event_{uuid.uuid4().hex[:8]}@lokal.com",
-            "password": "event123",
+            "password": "event1234567",
             "name": "TEST_Archive_Event_Seller",
             "role": "vendedor",
         },
@@ -1994,7 +1994,7 @@ def test_seller_can_archive_dashboard_announcement_from_pending(admin):
     try:
         login = requests.post(
             f"{BASE_URL}/api/auth/login",
-            json={"email": user["email"], "password": "event123"},
+            json={"email": user["email"], "password": "event1234567"},
         )
         assert login.status_code == 200, login.text
         seller = requests.Session()
@@ -2022,7 +2022,7 @@ def test_seller_can_set_order_status_to_separated_or_cancelled(admin):
         f"{BASE_URL}/api/auth/users",
         json={
             "email": f"test_order_status_{uuid.uuid4().hex[:8]}@lokal.com",
-            "password": "status123",
+            "password": "status123456",
             "name": "TEST_Order_Status_Seller",
             "role": "vendedor",
         },
@@ -2039,7 +2039,7 @@ def test_seller_can_set_order_status_to_separated_or_cancelled(admin):
     CREATED["orders"].append(order["id"])
     login = requests.post(
         f"{BASE_URL}/api/auth/login",
-        json={"email": user["email"], "password": "status123"},
+        json={"email": user["email"], "password": "status123456"},
     )
     assert login.status_code == 200, login.text
     seller = requests.Session()
@@ -2076,7 +2076,7 @@ def test_non_admin_users_can_register_dashboard_events(admin, role):
         f"{BASE_URL}/api/auth/users",
         json={
             "email": f"test_evento_{role}_{uuid.uuid4().hex[:8]}@lokal.com",
-            "password": "event123",
+            "password": "event1234567",
             "name": f"TEST_Evento_{role}",
             "role": role,
         },
@@ -2088,7 +2088,7 @@ def test_non_admin_users_can_register_dashboard_events(admin, role):
     try:
         login = requests.post(
             f"{BASE_URL}/api/auth/login",
-            json={"email": user["email"], "password": "event123"},
+            json={"email": user["email"], "password": "event1234567"},
         )
         assert login.status_code == 200, login.text
         account = requests.Session()

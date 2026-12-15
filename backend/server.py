@@ -79,6 +79,34 @@ RESET_GROUPS = {
     "dashboard_events": "Anotações do painel e pendências arquivadas",
 }
 BUSINESS_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+OFFICIAL_FRONTEND_ORIGIN = "https://lokalmilitar.vercel.app"
+MIN_PASSWORD_LENGTH = 12
+AUTH_RATE_LIMIT_MAX_FAILURES = 5
+AUTH_RATE_LIMIT_WINDOW = timedelta(minutes=15)
+AUTH_RATE_LIMIT_LOCK = timedelta(minutes=15)
+
+
+def _env_bool(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def allowed_cors_origins() -> list[str]:
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    if "*" in origins and _env_bool("ALLOW_WILDCARD_CORS"):
+        return ["*"]
+    origins = [origin for origin in origins if origin != "*"]
+    return origins or [OFFICIAL_FRONTEND_ORIGIN]
+
+
+def validate_new_password(password: str) -> None:
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(400, "A senha deve ter pelo menos 12 caracteres")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(400, "A senha deve ter no máximo 72 bytes")
 
 def money(value: Any) -> float:
     return round(float(value or 0), 2)
@@ -91,7 +119,13 @@ db = client[os.environ['DB_NAME']]
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 
-app = FastAPI(title="LOKAL MILITAR API")
+_api_docs_enabled = _env_bool("ENABLE_API_DOCS")
+app = FastAPI(
+    title="LOKAL MILITAR API",
+    docs_url="/docs" if _api_docs_enabled else None,
+    redoc_url="/redoc" if _api_docs_enabled else None,
+    openapi_url="/openapi.json" if _api_docs_enabled else None,
+)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 api = APIRouter(prefix="/api")
 security = HTTPBearer(auto_error=False)
@@ -99,13 +133,23 @@ _google_calendar_sync_lock = asyncio.Lock()
 _calendar_worker_task = None
 
 @app.middleware("http")
-async def reject_legacy_offline_writes(request: Request, call_next):
+async def security_headers_and_legacy_writes(request: Request, call_next):
     if request.headers.get("X-Offline-Operation-Id"):
-        return JSONResponse(
+        response = JSONResponse(
             status_code=410,
             content={"detail": "A sincronização offline foi desativada. Atualize o aplicativo."},
         )
-    return await call_next(request)
+    else:
+        response = await call_next(request)
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return response
 
 
 def public_access_enabled() -> bool:
@@ -118,6 +162,119 @@ def new_id() -> str:
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+
+def _client_ip(request: Optional[Request]) -> str:
+    if request is None:
+        return ""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+async def audit_log(
+    action: str,
+    user: Optional[dict] = None,
+    request: Optional[Request] = None,
+    details: Optional[dict] = None,
+) -> None:
+    """Record a security-relevant action without storing secrets or payloads."""
+    try:
+        now = datetime.now(timezone.utc)
+        await db.audit_logs.insert_one({
+            "id": new_id(),
+            "action": action,
+            "user_id": (user or {}).get("id"),
+            "user_email": (user or {}).get("email"),
+            "role": (user or {}).get("role"),
+            "ip": _client_ip(request),
+            "method": request.method if request else None,
+            "path": request.url.path if request else None,
+            "details": details or {},
+            "created_at": now,
+            "expires_at": now + timedelta(days=180),
+        })
+    except Exception:
+        logging.exception("Failed to write audit log for %s", action)
+
+
+def _auth_rate_limit_key(action: str, identifier: str, request: Request) -> str:
+    raw = f"{action}:{identifier.strip().lower()}:{_client_ip(request)}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def _check_auth_rate_limit_key(key: str) -> None:
+    doc = await db.auth_rate_limits.find_one({"_id": key})
+    if not doc:
+        return
+    locked_until = doc.get("locked_until")
+    if isinstance(locked_until, datetime):
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if locked_until > now:
+            retry_after = max(1, int((locked_until - now).total_seconds()))
+            raise HTTPException(
+                429,
+                "Muitas tentativas. Aguarde alguns minutos e tente novamente.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+async def check_auth_rate_limit(action: str, identifier: str, request: Request) -> None:
+    await _check_auth_rate_limit_key(_auth_rate_limit_key(action, identifier, request))
+    await _check_auth_rate_limit_key(_auth_rate_limit_key(action, "__ip__", request))
+
+
+async def _record_auth_failure_key(
+    action: str,
+    key: str,
+    max_failures: int,
+) -> bool:
+    now = datetime.now(timezone.utc)
+    doc = await db.auth_rate_limits.find_one({"_id": key})
+    window_started = doc.get("window_started_at") if doc else None
+    if isinstance(window_started, datetime) and window_started.tzinfo is None:
+        window_started = window_started.replace(tzinfo=timezone.utc)
+    if not doc or not isinstance(window_started, datetime) or now - window_started >= AUTH_RATE_LIMIT_WINDOW:
+        failures = 1
+        window_started = now
+    else:
+        failures = int(doc.get("failures", 0)) + 1
+    locked_until = now + AUTH_RATE_LIMIT_LOCK if failures >= max_failures else None
+    await db.auth_rate_limits.update_one(
+        {"_id": key},
+        {"$set": {
+            "action": action,
+            "failures": failures,
+            "window_started_at": window_started,
+            "locked_until": locked_until,
+            "updated_at": now,
+            "expires_at": now + timedelta(days=1),
+        }},
+        upsert=True,
+    )
+    return locked_until is not None
+
+
+async def record_auth_failure(action: str, identifier: str, request: Request) -> None:
+    locked = await _record_auth_failure_key(
+        action,
+        _auth_rate_limit_key(action, identifier, request),
+        AUTH_RATE_LIMIT_MAX_FAILURES,
+    )
+    ip_locked = await _record_auth_failure_key(
+        action,
+        _auth_rate_limit_key(action, "__ip__", request),
+        AUTH_RATE_LIMIT_MAX_FAILURES * 4,
+    )
+    if locked or ip_locked:
+        await audit_log("auth.rate_limited", request=request, details={"action": action})
+
+
+async def clear_auth_failures(action: str, identifier: str, request: Request) -> None:
+    await db.auth_rate_limits.delete_one({"_id": _auth_rate_limit_key(action, identifier, request)})
+
 def hash_pw(p: str) -> str:
     return bcrypt.hashpw(p.encode(), bcrypt.gensalt()).decode()
 
@@ -127,11 +284,18 @@ def verify_pw(password: str, password_hash: str) -> bool:
     except ValueError:
         return False
 
-def create_token(user_id: str, email: str, role: str, auth_epoch: Optional[str] = None) -> str:
+def create_token(
+    user_id: str,
+    email: str,
+    role: str,
+    auth_epoch: Optional[str] = None,
+    token_version: int = 0,
+) -> str:
     payload = {
         "sub": user_id,
         "email": email,
         "role": role,
+        "tv": int(token_version or 0),
         "exp": datetime.now(timezone.utc) + timedelta(days=7),
     }
     if auth_epoch:
@@ -165,6 +329,9 @@ async def get_current_user(
     )
     if not user:
         raise HTTPException(401, "User not found")
+    if int(payload.get("tv", 0) or 0) != int(user.get("token_version", 0) or 0):
+        raise HTTPException(401, "Session expired")
+    user.pop("token_version", None)
     can_register_dashboard_event = (
         request.method == "POST" and request.url.path == "/api/dashboard/events"
     )
@@ -733,6 +900,10 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
     async def list_all(user: dict = Depends(get_current_user)):
         projection = {"_id": 0, **({"signature": 0} if coll_name == "vendors" else {})}
         docs = await db[coll_name].find({}, projection).to_list(5000)
+        if coll_name == "vendors" and user.get("role") != "admin":
+            for doc in docs:
+                if doc.get("cpf"):
+                    doc["cpf"] = "***.***.***-**"
         return docs
 
     @router.post("")
@@ -773,11 +944,17 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
         doc = await db[coll_name].find_one({"id": item_id}, {"_id": 0})
         if not doc:
             raise HTTPException(404, "Not found")
+        if coll_name == "vendors" and user.get("role") != "admin":
+            if doc.get("cpf"):
+                doc["cpf"] = "***.***.***-**"
+            if user.get("vendor_id") != item_id:
+                doc.pop("signature", None)
         return doc
 
     @router.put("/{item_id}")
     async def update(item_id: str, payload: dict, user: dict = Depends(get_current_user)):
-        payload.pop("id", None)
+        allowed_fields = set(Model.model_fields) - {"id", "created_at"}
+        payload = {key: value for key, value in payload.items() if key in allowed_fields}
         if coll_name == "expenses":
             for field in ("paid", "paid_at", "paid_by"):
                 payload.pop(field, None)
@@ -821,6 +998,11 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
                     if key in old:
                         updated[key] = old[key]
             payload = {key: value for key, value in updated.items() if key != "id"}
+        payload = {
+            key: value
+            for key, value in payload.items()
+            if key in set(Model.model_fields) - {"id", "created_at"}
+        }
         res = await db[coll_name].update_one({"id": item_id}, {"$set": payload})
         if res.matched_count == 0:
             raise HTTPException(404, "Not found")
@@ -838,11 +1020,13 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
         return doc
 
     @router.delete("/{item_id}")
-    async def delete(item_id: str, user: dict = Depends(get_current_user)):
+    async def delete(item_id: str, request: Request, user: dict = Depends(require_admin)):
         old = await db[coll_name].find_one({"id": item_id}, {"_id": 0}) if coll_name == "expenses" else None
         if coll_name == "vendors" and await db.users.find_one({"vendor_id": item_id}):
             raise HTTPException(400, "Desvincule o vendedor da conta de acesso antes de excluí-lo")
         res = await db[coll_name].delete_one({"id": item_id})
+        if res.deleted_count:
+            await audit_log("record.delete", user, request, {"collection": coll_name, "item_id": item_id})
         if old and old.get("type") == "VIAGEM":
             await _change_vehicle_km(old.get("vehicle_id"), -float(old.get("km") or 0))
             await _refresh_day_closure(_business_date(old.get("date")), user)
@@ -856,26 +1040,34 @@ async def auth_mode():
     return {"public_access": public_access_enabled()}
 
 @api.post("/auth/login")
-async def login(payload: LoginIn):
-    user = await db.users.find_one({"email": payload.email.lower()})
+async def login(payload: LoginIn, request: Request):
+    email = payload.email.lower()
+    await check_auth_rate_limit("login", email, request)
+    user = await db.users.find_one({"email": email})
     if not user or not verify_pw(payload.password, user.get("password_hash", "")):
+        await record_auth_failure("login", email, request)
+        await audit_log("auth.login_failure", request=request, details={"email": email})
         raise HTTPException(401, "Credenciais inválidas")
+    await clear_auth_failures("login", email, request)
     auth_state = await db.auth_state.find_one({"_id": "global"})
     token = create_token(
         user["id"],
         user["email"],
         user.get("role", "vendedor"),
         auth_state.get("epoch") if auth_state else None,
+        int(user.get("token_version", 0) or 0),
     )
     user.pop("_id", None)
     user.pop("password_hash", None)
+    user.pop("token_version", None)
+    await audit_log("auth.login_success", user, request)
     return {"access_token": token, "token_type": "bearer", "user": user}
 
 @api.post("/auth/register")
-async def register_user(payload: UserRegister):
-    if len(payload.password) < 8:
-        raise HTTPException(400, "A senha deve ter pelo menos 8 caracteres")
+async def register_user(payload: UserRegister, request: Request):
+    validate_new_password(payload.password)
     email = payload.email.lower()
+    await check_auth_rate_limit("register", email, request)
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "E-mail já cadastrado")
     invite_hash = hashlib.sha256(payload.invite_code.strip().encode()).hexdigest()
@@ -895,6 +1087,7 @@ async def register_user(payload: UserRegister):
         **claim_is_available,
     })
     if not invite:
+        await record_auth_failure("register", email, request)
         raise HTTPException(400, "Convite inválido, expirado ou já utilizado")
     claim = await db.registration_invites.update_one(
         {
@@ -915,6 +1108,7 @@ async def register_user(payload: UserRegister):
         "role": "visualizador",
         "pending": True,
         "password_hash": hash_pw(payload.password),
+        "token_version": 0,
         "created_at": now_iso(),
     }
     try:
@@ -937,17 +1131,23 @@ async def register_user(payload: UserRegister):
         raise HTTPException(500, "Não foi possível concluir o cadastro")
     doc.pop("_id", None)
     doc.pop("password_hash", None)
+    doc.pop("token_version", None)
+    await clear_auth_failures("register", email, request)
+    await audit_log("auth.register", doc, request)
     return doc
 
 @api.post("/auth/bootstrap-admin")
 async def bootstrap_admin(
     payload: BootstrapAdmin,
+    request: Request,
     bootstrap_token: str = Header(..., alias="X-Admin-Bootstrap-Token"),
 ):
     expected_token = os.environ.get("ADMIN_BOOTSTRAP_TOKEN", "")
     if len(expected_token) < 32:
         raise HTTPException(404, "Not found")
+    await check_auth_rate_limit("bootstrap_admin", str(payload.email).lower(), request)
     if not secrets.compare_digest(bootstrap_token, expected_token):
+        await record_auth_failure("bootstrap_admin", str(payload.email).lower(), request)
         raise HTTPException(403, "Token inválido")
     if await db.users.count_documents({}) != 0:
         raise HTTPException(409, "A inicialização já foi concluída")
@@ -973,6 +1173,7 @@ async def bootstrap_admin(
             "name": name,
             "role": "admin",
             "password_hash": hash_pw(payload.password),
+            "token_version": 0,
             "created_at": now_iso(),
         }
         await db.users.insert_one(doc)
@@ -983,17 +1184,22 @@ async def bootstrap_admin(
         await db.admin_bootstrap.delete_one({"_id": lock_id})
         raise HTTPException(500, "Não foi possível criar o administrador inicial")
 
+    await clear_auth_failures("bootstrap_admin", email, request)
+    await audit_log("auth.bootstrap_admin", doc, request)
     return {"id": doc["id"], "email": doc["email"], "name": doc["name"], "role": "admin"}
 
 @api.post("/auth/reset-admin-password")
 async def reset_admin_password(
     payload: AdminPasswordReset,
+    request: Request,
     reset_token: str = Header(..., alias="X-Admin-Reset-Token"),
 ):
     expected_token = os.environ.get("ADMIN_PASSWORD_RESET_TOKEN", "")
     if len(expected_token) < 32:
         raise HTTPException(404, "Not found")
+    await check_auth_rate_limit("reset_admin_password", str(payload.email).lower(), request)
     if not secrets.compare_digest(reset_token, expected_token):
+        await record_auth_failure("reset_admin_password", str(payload.email).lower(), request)
         raise HTTPException(403, "Token inválido")
 
     admin = await db.users.find_one(
@@ -1012,7 +1218,10 @@ async def reset_admin_password(
     try:
         result = await db.users.update_one(
             {"id": admin["id"], "role": "admin"},
-            {"$set": {"password_hash": hash_pw(payload.new_password)}},
+            {
+                "$set": {"password_hash": hash_pw(payload.new_password)},
+                "$inc": {"token_version": 1},
+            },
         )
         if result.matched_count != 1:
             await db.admin_bootstrap.delete_one({"_id": lock_id})
@@ -1024,11 +1233,14 @@ async def reset_admin_password(
         await db.admin_bootstrap.delete_one({"_id": lock_id})
         raise HTTPException(500, "Não foi possível redefinir a senha")
 
+    await clear_auth_failures("reset_admin_password", admin["email"], request)
+    await audit_log("auth.reset_admin_password", admin, request)
     return {"password_reset": True, "email": admin["email"]}
 
 @api.post("/auth/invitations")
 async def create_registration_invite(
     payload: InviteCreate,
+    request: Request,
     user: dict = Depends(require_admin),
 ):
     code = secrets.token_urlsafe(32)
@@ -1040,6 +1252,7 @@ async def create_registration_invite(
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)).isoformat(),
     }
     await db.registration_invites.insert_one(doc)
+    await audit_log("auth.invitation_create", user, request, {"invite_id": doc["id"]})
     return {
         "id": doc["id"],
         "code": code,
@@ -1054,13 +1267,14 @@ async def list_registration_invites(user: dict = Depends(require_admin)):
     return docs
 
 @api.delete("/auth/invitations/{invite_id}")
-async def revoke_registration_invite(invite_id: str, user: dict = Depends(require_admin)):
+async def revoke_registration_invite(invite_id: str, request: Request, user: dict = Depends(require_admin)):
     result = await db.registration_invites.update_one(
         {"id": invite_id, "used_at": {"$exists": False}, "revoked_at": {"$exists": False}},
         {"$set": {"revoked_at": now_iso(), "revoked_by": user["id"]}, "$unset": {"claimed_at": "", "claimed_email": ""}},
     )
     if result.matched_count == 0:
         raise HTTPException(404, "Convite ativo não encontrado")
+    await audit_log("auth.invitation_revoke", user, request, {"invite_id": invite_id})
     return {"revoked": True}
 
 @api.get("/auth/me")
@@ -1068,22 +1282,29 @@ async def me(user: dict = Depends(get_current_user)):
     return user
 
 @api.put("/auth/password")
-async def change_password(payload: PasswordChange, user: dict = Depends(get_current_user)):
+async def change_password(payload: PasswordChange, request: Request, user: dict = Depends(get_current_user)):
     stored_user = await db.users.find_one({"id": user["id"]})
     if not stored_user or not verify_pw(payload.current_password, stored_user.get("password_hash", "")):
         raise HTTPException(400, "Senha atual incorreta")
-    if len(payload.new_password) < 8:
-        raise HTTPException(400, "A nova senha deve ter pelo menos 8 caracteres")
-    await db.users.update_one({"id": user["id"]}, {"$set": {"password_hash": hash_pw(payload.new_password)}})
-    return {"changed": True}
+    validate_new_password(payload.new_password)
+    await db.users.update_one(
+        {"id": user["id"]},
+        {
+            "$set": {"password_hash": hash_pw(payload.new_password)},
+            "$inc": {"token_version": 1},
+        },
+    )
+    await audit_log("auth.password_change", user, request)
+    return {"changed": True, "session_revoked": True}
 
 @api.get("/auth/users")
-async def list_users(user: dict = Depends(get_current_user)):
-    docs = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+async def list_users(user: dict = Depends(require_admin)):
+    docs = await db.users.find({}, {"_id": 0, "password_hash": 0, "token_version": 0}).to_list(1000)
     return docs
 
 @api.post("/auth/users")
-async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
+async def create_user(payload: UserCreate, request: Request, user: dict = Depends(require_admin)):
+    validate_new_password(payload.password)
     if payload.role not in ("admin", "vendedor", "visualizador"):
         raise HTTPException(400, "Perfil inválido")
     if payload.vendor_id:
@@ -1104,15 +1325,18 @@ async def create_user(payload: UserCreate, user: dict = Depends(require_admin)):
         "vendor_id": (payload.vendor_id or None) if payload.role == "vendedor" else None,
         "pending": payload.role == "visualizador",
         "password_hash": hash_pw(payload.password),
+        "token_version": 0,
         "created_at": now_iso(),
     }
     await db.users.insert_one(doc)
+    await audit_log("auth.user_create", user, request, {"target_user_id": doc["id"], "role": doc["role"]})
     doc.pop("_id", None)
     doc.pop("password_hash", None)
+    doc.pop("token_version", None)
     return doc
 
 @api.put("/auth/users/{uid}")
-async def update_user(uid: str, payload: dict, user: dict = Depends(require_admin)):
+async def update_user(uid: str, payload: dict, request: Request, user: dict = Depends(require_admin)):
     upd = {k: v for k, v in payload.items() if k in ("name", "role", "email", "vendor_id")}
     if "role" in upd and upd["role"] not in ("admin", "vendedor", "visualizador"):
         raise HTTPException(400, "Perfil inválido")
@@ -1133,25 +1357,47 @@ async def update_user(uid: str, payload: dict, user: dict = Depends(require_admi
         if duplicate:
             raise HTTPException(400, "E-mail já cadastrado")
     if "role" in upd:
+        if uid == user["id"] and upd["role"] != "admin":
+            raise HTTPException(400, "Você não pode remover o próprio acesso de administrador")
+        if target_user.get("role") == "admin" and upd["role"] != "admin":
+            if await db.users.count_documents({"role": "admin"}) <= 1:
+                raise HTTPException(400, "É necessário manter pelo menos um administrador")
         upd["pending"] = upd["role"] == "visualizador"
         if upd["role"] != "vendedor":
             upd["vendor_id"] = None
+    revoke_sessions = bool(payload.get("password")) or "role" in upd or "email" in upd
     if payload.get("password"):
-        if len(payload["password"]) < 8:
-            raise HTTPException(400, "A senha deve ter pelo menos 8 caracteres")
+        validate_new_password(payload["password"])
         upd["password_hash"] = hash_pw(payload["password"])
-    result = await db.users.update_one({"id": uid}, {"$set": upd})
+    update = {"$set": upd}
+    if revoke_sessions:
+        update["$inc"] = {"token_version": 1}
+    result = await db.users.update_one({"id": uid}, update)
     if result.matched_count == 0:
         raise HTTPException(404, "Usuário não encontrado")
-    doc = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+    await audit_log(
+        "auth.user_update",
+        user,
+        request,
+        {"target_user_id": uid, "changed_fields": sorted(upd.keys())},
+    )
+    doc = await db.users.find_one(
+        {"id": uid}, {"_id": 0, "password_hash": 0, "token_version": 0}
+    )
     return doc
 
 @api.delete("/auth/users/{uid}")
-async def delete_user(uid: str, user: dict = Depends(require_admin)):
+async def delete_user(uid: str, request: Request, user: dict = Depends(require_admin)):
     if uid == user["id"]:
         raise HTTPException(400, "Não pode se auto-excluir")
-    await db.users.delete_one({"id": uid})
-    return {"deleted": 1}
+    target_user = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1})
+    if target_user and target_user.get("role") == "admin":
+        if await db.users.count_documents({"role": "admin"}) <= 1:
+            raise HTTPException(400, "É necessário manter pelo menos um administrador")
+    result = await db.users.delete_one({"id": uid})
+    if result.deleted_count:
+        await audit_log("auth.user_delete", user, request, {"target_user_id": uid})
+    return {"deleted": result.deleted_count}
 
 # ---------- Mount generic CRUDs ----------
 _nominatim_lock = threading.Lock()
@@ -1370,6 +1616,7 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
 @api.post("/finance/payments/status")
 async def update_financial_payment_status(
     payload: PaymentStatusInput,
+    request: Request,
     user: dict = Depends(require_admin),
 ):
     if not payload.expense_ids and not payload.commission_ids:
@@ -1395,6 +1642,12 @@ async def update_financial_payment_status(
             update,
         )
         updated["commissions"] = result.matched_count
+    await audit_log(
+        "finance.payment_status",
+        user,
+        request,
+        {"paid": payload.paid, "updated": updated},
+    )
     return {"updated": updated}
 
 @api.post("/expenses/{expense_id}/consume")
@@ -1457,8 +1710,8 @@ async def create_product(payload: dict, user: dict = Depends(get_current_user)):
 
 @api.put("/products/{pid}")
 async def update_product(pid: str, payload: dict, user: dict = Depends(get_current_user)):
-    payload.pop("id", None)
-    payload.pop("photo", None)
+    allowed_fields = set(Product.model_fields) - {"id", "created_at"}
+    payload = {key: value for key, value in payload.items() if key in allowed_fields}
     if "photo_url" in payload:
         validate_product_photo_url(payload["photo_url"])
     result = await db.products.update_one(
@@ -1470,9 +1723,11 @@ async def update_product(pid: str, payload: dict, user: dict = Depends(get_curre
     return await db.products.find_one({"id": pid}, {"_id": 0})
 
 @api.delete("/products/{pid}")
-async def delete_product(pid: str, user: dict = Depends(get_current_user)):
-    await db.products.delete_one({"id": pid})
-    return {"deleted": 1}
+async def delete_product(pid: str, request: Request, user: dict = Depends(require_admin)):
+    result = await db.products.delete_one({"id": pid})
+    if result.deleted_count:
+        await audit_log("record.delete", user, request, {"collection": "products", "item_id": pid})
+    return {"deleted": result.deleted_count}
 
 async def _change_stock(product_id: str, size: Optional[str], delta: float, prevent_negative: bool = False):
     """Adjust product size stock by delta (positive=add, negative=subtract)."""
@@ -1730,7 +1985,7 @@ async def reconcile_stock(payload: StockCountRequest, user: dict = Depends(get_c
     return {"updated": updated}
 
 @api.delete("/stock_movements/{mid}")
-async def del_stock(mid: str, user: dict = Depends(get_current_user)):
+async def del_stock(mid: str, request: Request, user: dict = Depends(require_admin)):
     movement = await db.stock_movements.find_one({"id": mid})
     if not movement:
         raise HTTPException(404, "Movimentação não encontrada")
@@ -1742,6 +1997,7 @@ async def del_stock(mid: str, user: dict = Depends(get_current_user)):
         -_stock_movement_delta(movement),
     )
     await db.stock_movements.delete_one({"id": mid})
+    await audit_log("record.delete", user, request, {"collection": "stock_movements", "item_id": mid})
     return {"deleted": 1}
 
 @api.post("/products/{pid}/desmontar")
@@ -2525,7 +2781,7 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
     return completed
 
 @api.delete("/orders/{oid}")
-async def delete_order(oid: str, user: dict = Depends(get_current_user)):
+async def delete_order(oid: str, request: Request, user: dict = Depends(require_admin)):
     order = await db.orders.find_one({"id": oid})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
@@ -2540,6 +2796,12 @@ async def delete_order(oid: str, user: dict = Depends(get_current_user)):
         if original_order and original_order.get("type") == "VENDA":
             await _record_commission(original_order)
     await _rollback_order_number_if_latest(order)
+    await audit_log(
+        "record.delete",
+        user,
+        request,
+        {"collection": "orders", "item_id": oid, "order_number": order.get("number")},
+    )
     return {"deleted": 1}
 
 # ---------- Commissions ----------
@@ -2613,19 +2875,34 @@ async def list_commissions(user: dict = Depends(get_current_user)):
     return await db.commissions.find({}, {"_id": 0}).sort("created_at", -1).to_list(5000)
 
 @api.put("/commissions/{cid}")
-async def update_commission(cid: str, payload: dict, user: dict = Depends(get_current_user)):
-    payload.pop("id", None)
-    for field in ("paid", "paid_at", "paid_by"):
-        payload.pop(field, None)
-    await db.commissions.update_one({"id": cid}, {"$set": payload})
+async def update_commission(cid: str, payload: dict, request: Request, user: dict = Depends(require_admin)):
+    allowed_fields = {
+        "order_id", "order_number", "vendor_id", "vendor_name",
+        "items_count", "amount", "month", "created_at",
+    }
+    payload = {key: value for key, value in payload.items() if key in allowed_fields}
+    if payload:
+        await db.commissions.update_one({"id": cid}, {"$set": payload})
+        await audit_log(
+            "commission.update",
+            user,
+            request,
+            {"commission_id": cid, "changed_fields": sorted(payload.keys())},
+        )
     return await db.commissions.find_one({"id": cid}, {"_id": 0})
 
 @api.post("/commissions/mark_paid")
-async def mark_paid(payload: dict, user: dict = Depends(require_admin)):
+async def mark_paid(payload: dict, request: Request, user: dict = Depends(require_admin)):
     ids = payload.get("ids", [])
-    await db.commissions.update_many(
+    result = await db.commissions.update_many(
         {"id": {"$in": ids}},
         {"$set": {"paid": True, "paid_at": now_iso(), "paid_by": user["id"]}},
+    )
+    await audit_log(
+        "commission.mark_paid",
+        user,
+        request,
+        {"count": result.matched_count},
     )
     return {"ok": True}
 
@@ -2640,10 +2917,19 @@ async def get_settings(user: dict = Depends(get_current_user)):
     if doc.get("address") == LEGACY_DEFAULT_DEPOT_ADDRESS:
         await db.settings.update_one({"id": "singleton"}, {"$set": {"address": DEFAULT_DEPOT_ADDRESS}})
         doc["address"] = DEFAULT_DEPOT_ADDRESS
+    if user.get("role") == "visualizador":
+        doc = {**doc, "pix_key": ""}
     return doc
 
 @api.put("/settings")
-async def update_settings(payload: dict, user: dict = Depends(get_current_user)):
+async def update_settings(payload: dict, request: Request, user: dict = Depends(get_current_user)):
+    appearance_fields = {"background_color", "panel_color", "theme", "dashboard_preferences"}
+    allowed_fields = (set(Settings.model_fields) - {"id"}) | appearance_fields
+    payload = {key: value for key, value in payload.items() if key in allowed_fields}
+    if user.get("role") != "admin":
+        unauthorized = set(payload) - appearance_fields
+        if unauthorized:
+            raise HTTPException(403, "Somente administradores podem alterar os dados da loja")
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):
@@ -2655,9 +2941,14 @@ async def update_settings(payload: dict, user: dict = Depends(get_current_user))
         if any(not math.isfinite(price) or price < 0 for price in normalized_prices.values()):
             raise HTTPException(400, "Os preços dos combustíveis devem ser números não negativos")
         payload["fuel_prices"] = normalized_prices
+    changed_fields = sorted(payload.keys())
     payload["id"] = "singleton"
     await db.settings.update_one({"id": "singleton"}, {"$set": payload}, upsert=True)
-    return await db.settings.find_one({"id": "singleton"}, {"_id": 0})
+    await audit_log("settings.update", user, request, {"changed_fields": changed_fields})
+    doc = await db.settings.find_one({"id": "singleton"}, {"_id": 0})
+    if user.get("role") == "visualizador" and doc:
+        doc = {**doc, "pix_key": ""}
+    return doc
 
 def _google_frontend_redirect(result: str):
     frontend_url = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
@@ -2667,7 +2958,7 @@ def _google_frontend_redirect(result: str):
             for origin in os.environ.get("CORS_ORIGINS", "").split(",")
             if origin.strip() and origin.strip() != "*"
         ]
-        frontend_url = origins[0] if origins else ""
+        frontend_url = origins[0] if origins else OFFICIAL_FRONTEND_ORIGIN
     if not frontend_url:
         raise HTTPException(503, "Configure FRONTEND_URL para concluir a conexão Google")
     return RedirectResponse(f"{frontend_url}/configuracoes?google_calendar={result}")
@@ -3202,7 +3493,7 @@ async def data_reset_options(user: dict = Depends(require_admin)):
     }
 
 @api.post("/settings/data-reset")
-async def reset_data(payload: DataResetInput, user: dict = Depends(require_admin)):
+async def reset_data(payload: DataResetInput, request: Request, user: dict = Depends(require_admin)):
     selected = set(payload.groups)
     if not selected or selected - {*RESET_GROUPS}:
         raise HTTPException(400, "Selecione pelo menos um grupo válido para apagar")
@@ -3247,6 +3538,12 @@ async def reset_data(payload: DataResetInput, user: dict = Depends(require_admin
     elif "orders" in selected:
         deleted["trips_for_orders"] = counts["order_trips"]
 
+    await audit_log(
+        "settings.data_reset",
+        user,
+        request,
+        {"groups": sorted(selected), "deleted": deleted},
+    )
     return {
         "deleted": deleted,
         "preserved": ["users", "settings", "backups"],
@@ -3332,7 +3629,7 @@ async def _build_day_closure(day: str, user: dict, existing: Optional[dict] = No
 async def _build_day_backup(day: str):
     collection_names = sorted(
         name for name in await db.list_collection_names()
-        if name not in ("backups", "fs.files", "fs.chunks")
+        if name not in ("backups", "fs.files", "fs.chunks", "audit_logs", "auth_rate_limits")
     )
     filename = f"lokal-militar-backup-{day}.zip"
     archive_buffer = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b")
@@ -3343,7 +3640,9 @@ async def _build_day_backup(day: str):
                 "day": day,
                 "format": "MongoDB Extended JSON",
                 "collections": collection_names,
-                "excluded_backup_storage": ["backups", "fs.files", "fs.chunks"],
+                "excluded_backup_storage": [
+                    "backups", "fs.files", "fs.chunks", "audit_logs", "auth_rate_limits",
+                ],
             }
             archive.writestr("manifest.json", json_util.dumps(manifest, ensure_ascii=False, indent=2))
             for collection_name in collection_names:
@@ -3392,9 +3691,10 @@ async def list_day_backups(user: dict = Depends(require_admin)):
     ).sort("created_at", -1).to_list(1000)
 
 @api.get("/dashboard/backups/export")
-async def export_day_backup(user: dict = Depends(require_admin)):
+async def export_day_backup(request: Request, user: dict = Depends(require_admin)):
     day = datetime.now(BUSINESS_TIMEZONE).date().isoformat()
     archive_buffer, filename = await _build_day_backup(day)
+    await audit_log("backup.export", user, request, {"day": day})
     return StreamingResponse(
         iter(lambda: archive_buffer.read(64 * 1024), b""),
         media_type="application/zip",
@@ -3403,7 +3703,7 @@ async def export_day_backup(user: dict = Depends(require_admin)):
     )
 
 @api.get("/dashboard/backups/{backup_id}")
-async def download_day_backup(backup_id: str, user: dict = Depends(require_admin)):
+async def download_day_backup(backup_id: str, request: Request, user: dict = Depends(require_admin)):
     backup = await db.backups.find_one({"id": backup_id}, {"_id": 0})
     if not backup:
         raise HTTPException(404, "Backup não encontrado")
@@ -3414,6 +3714,7 @@ async def download_day_backup(backup_id: str, user: dict = Depends(require_admin
         content = await archive.read()
     except (KeyError, ValueError, NoFile):
         raise HTTPException(404, "Arquivo de backup não encontrado")
+    await audit_log("backup.download", user, request, {"backup_id": backup_id})
     return StreamingResponse(
         io.BytesIO(content),
         media_type="application/zip",
@@ -3421,7 +3722,7 @@ async def download_day_backup(backup_id: str, user: dict = Depends(require_admin
     )
 
 @api.delete("/dashboard/backups/{backup_id}")
-async def delete_day_backup(backup_id: str, user: dict = Depends(require_admin)):
+async def delete_day_backup(backup_id: str, request: Request, user: dict = Depends(require_admin)):
     backup = await db.backups.find_one({"id": backup_id}, {"_id": 0})
     if not backup:
         raise HTTPException(404, "Backup não encontrado")
@@ -3439,6 +3740,7 @@ async def delete_day_backup(backup_id: str, user: dict = Depends(require_admin))
         {"backup_id": backup_id},
         {"$unset": {"backup_id": ""}},
     )
+    await audit_log("backup.delete", user, request, {"backup_id": backup_id})
     return {"deleted": True}
 
 def _read_backup_archive(backup_file) -> dict:
@@ -3477,7 +3779,7 @@ def _read_backup_archive(backup_file) -> dict:
                     or name.startswith("system.")
                     or "/" in name
                     or "\\" in name
-                    or name in {"backups", "fs.files", "fs.chunks"}
+                    or name in {"backups", "fs.files", "fs.chunks", "audit_logs", "auth_rate_limits"}
                 ):
                     raise ValueError("Nome de coleção inválido")
                 expected_entries.add(f"data/{name}.json")
@@ -3512,6 +3814,7 @@ def _read_backup_archive(backup_file) -> dict:
 
 @api.post("/dashboard/backups/restore")
 async def restore_day_backup(
+    request: Request,
     backup_file: UploadFile = File(...),
     user: dict = Depends(require_admin),
 ):
@@ -3519,7 +3822,10 @@ async def restore_day_backup(
     existing_names = await db.list_collection_names()
     collection_names = (
         set(existing_names) | set(collections)
-    ) - {"backups", "fs.files", "fs.chunks", "offline_idempotency"}
+    ) - {
+        "backups", "fs.files", "fs.chunks", "offline_idempotency",
+        "audit_logs", "auth_rate_limits",
+    }
     collection_names = {name for name in collection_names if not name.startswith("system.")}
     snapshot = {}
 
@@ -3545,6 +3851,12 @@ async def restore_day_backup(
             detail="Falha ao restaurar os dados. Os dados anteriores foram revertidos automaticamente; tente novamente.",
         ) from error
 
+    await audit_log(
+        "backup.restore",
+        user,
+        request,
+        {"collections": sorted(collections.keys())},
+    )
     return {
         "message": "Backup restaurado com sucesso",
     }
@@ -3739,9 +4051,9 @@ app.include_router(api)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_cors_origins(),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Offline-Operation-Id"],
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -3901,6 +4213,9 @@ async def startup():
     await db.google_calendar_oauth_states.create_index("expires_at", expireAfterSeconds=0)
     await db.push_subscriptions.create_index("user_id")
     await db.push_notification_deliveries.create_index("sent_at", expireAfterSeconds=60 * 60 * 24 * 60)
+    await db.audit_logs.create_index("created_at")
+    await db.audit_logs.create_index("expires_at", expireAfterSeconds=0)
+    await db.auth_rate_limits.create_index("expires_at", expireAfterSeconds=0)
     global _calendar_worker_task
     _calendar_worker_task = asyncio.create_task(_integration_background_worker())
     logger.info("LOKAL MILITAR API started.")
