@@ -29,7 +29,6 @@ Novos arquivos de backup não são armazenados no MongoDB. Backups antigos que j
 2. Quando solicitado, informe `MONGO_URL` com a URI do Atlas. O Blueprint define `DB_NAME` como `lokalmilitar`, gera `JWT_SECRET` e solicita `CORS_ORIGINS`.
 3. Faça o deploy e copie a URL pública da API, por exemplo `https://lokalmilitar-api.onrender.com`.
 4. Confirme que a API responde em `https://<URL-DA-API>/docs`.
-5. Para habilitar o **Agente de Design**, configure `OPENAI_API_KEY` nas variáveis do serviço no Render. Opcionalmente, defina `OPENAI_MODEL` (padrão: `gpt-4o-mini`). As chamadas são cobradas pela OpenAI; somente a tela selecionada e o contexto digitado pelo administrador são enviados, nunca os registros do banco.
 
 ### Criar o primeiro administrador
 
