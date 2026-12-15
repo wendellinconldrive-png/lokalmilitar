@@ -99,7 +99,11 @@ export const formatDate = (iso) => {
 
 export const formatDateShort = (iso) => {
   if (!iso) return "";
-  const d = new Date(iso);
+  // Datas puras (AAAA-MM-DD) são locais; sem isso o fuso volta um dia.
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso));
+  const d = dateOnly
+    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+    : new Date(iso);
   if (isNaN(d.getTime())) return iso;
   return d.toLocaleDateString("pt-BR");
 };

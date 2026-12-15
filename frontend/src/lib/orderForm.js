@@ -62,3 +62,61 @@ export function mergeDuplicateItems(items = []) {
   }
   return { items: merged, mergedCount };
 }
+
+// --- Grade de tamanhos -------------------------------------------------------
+// Quantidades atuais do produto no pedido, por tamanho (para abrir a grade
+// já preenchida com o que está lançado).
+export function gradeQuantitiesFromItems(items = [], productId) {
+  const quantities = {};
+  for (const item of items) {
+    if (item.product_id === productId && item.size) {
+      quantities[item.size] = Number(quantities[item.size] || 0) + Number(item.qty || 0);
+    }
+  }
+  return quantities;
+}
+
+// Aplica a grade: as quantidades informadas viram o total por tamanho daquele
+// produto no pedido. Tamanhos com 0/vazio não geram linha (e removem a linha
+// existente daquele tamanho); linhas de outros produtos ficam intactas.
+// Preço/comissão de tamanho já lançado são preservados; tamanho novo usa o
+// preço/comissão do cadastro do produto.
+export function applySizeGrade(items = [], product, quantities = {}) {
+  if (!product?.id) return items;
+  const existingBySize = new Map();
+  const others = [];
+  for (const item of items) {
+    if (item.product_id === product.id) {
+      if (item.size && !existingBySize.has(item.size)) existingBySize.set(item.size, item);
+    } else {
+      others.push(item);
+    }
+  }
+  const gradeItems = [];
+  for (const sizeInfo of product.sizes || []) {
+    const qty = Number(quantities[sizeInfo.size] || 0);
+    if (!Number.isInteger(qty) || qty <= 0) continue;
+    const existing = existingBySize.get(sizeInfo.size);
+    gradeItems.push(existing
+      ? { ...existing, qty }
+      : {
+        product_id: product.id,
+        name: product.name || "",
+        sku: product.sku || "",
+        size: sizeInfo.size,
+        qty,
+        unit_price: product.price || 0,
+        commission_value: product.commission ?? 1,
+      });
+  }
+  return [...others, ...gradeItems];
+}
+
+// Chave de idempotência da criação do pedido: uma por formulário novo,
+// reaproveitada em retries e no rascunho restaurado.
+export function newIdempotencyKey() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `order-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}

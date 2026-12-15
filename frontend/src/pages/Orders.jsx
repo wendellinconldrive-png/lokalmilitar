@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste, ChevronDown, Copy } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ChevronDown, Copy, LayoutGrid } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -14,14 +14,15 @@ import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
-import { parseOrderMessage } from "@/lib/orderMessageParser";
-import { mergeDuplicateItems, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
+import { applySizeGrade, gradeQuantitiesFromItems, mergeDuplicateItems, newIdempotencyKey, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
   items: [], returned_items: [], exchanged_items: [],
   discount: 0, payment: "PIX", notes: "", avulsa: false, original_order_id: "",
+  expected_date: "", delivery_type: "", payment_due_date: "",
 };
+const DELIVERY_TYPE_LABELS = { ENTREGA: "Entrega", RETIRADA: "Retirada", CORREIO: "Correio" };
 const ORDER_STATUSES = ["Anotado", "Separado", "Entregue", "Retirado", "Cancelado"];
 const EDITABLE_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
 const BULK_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
@@ -82,11 +83,11 @@ export default function Orders({ mode }) {
   const [vendors, setVendors] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [whatsappMessage, setWhatsappMessage] = useState("");
   const [formError, setFormError] = useState("");
   const initialFormSnapshot = useRef("");
   const allowFormClose = useRef(false);
-  const [messageParseIssues, setMessageParseIssues] = useState([]);
+  const [gradeDraft, setGradeDraft] = useState(null); // { lineIndex, productId, quantities }
+  const idempotencyKeyRef = useRef("");
   const [printing, setPrinting] = useState(null);
   const [printingVendor, setPrintingVendor] = useState(null);
   const [printMode, setPrintMode] = useState("a4"); // a4 | 80
@@ -96,6 +97,9 @@ export default function Orders({ mode }) {
   const [autoPrintPending, setAutoPrintPending] = useState(false);
   const [savingJpeg, setSavingJpeg] = useState(false);
   const [sharingJpeg, setSharingJpeg] = useState(false);
+  const [sharingOrderId, setSharingOrderId] = useState("");
+  const [shareTarget, setShareTarget] = useState(null); // renderização oculta p/ JPEG direto
+  const shareTargetRef = useRef(null);
   const [pendingWhatsAppConfirmation, setPendingWhatsAppConfirmation] = useState(null);
   const jpegTargetRef = useRef(null);
   const pendingProductFocusIndex = useRef(null);
@@ -145,17 +149,19 @@ export default function Orders({ mode }) {
       ...(assignedVendor ? { vendor_id: assignedVendor.id, vendor_name: assignedVendor.name } : {}),
     };
     let initial = blank;
-    let restoredWhatsapp = "";
+    // Uma chave por formulário novo; o rascunho restaurado mantém a sua,
+    // para um retry após falha de rede não duplicar o pedido.
+    let restoredKey = "";
     try {
       const draft = parseOrderDraft(window.localStorage.getItem(draftKey));
       if (draft) {
         initial = { ...blank, ...draft.editing };
-        restoredWhatsapp = draft.whatsappMessage || "";
+        restoredKey = draft.idempotencyKey || "";
         toast.info("Rascunho do pedido restaurado. Confira os dados antes de salvar.");
       }
     } catch { /* localStorage indisponível: segue sem rascunho */ }
-    setWhatsappMessage(restoredWhatsapp);
-    setMessageParseIssues([]);
+    idempotencyKeyRef.current = restoredKey || newIdempotencyKey();
+    setGradeDraft(null);
     setFormError("");
     allowFormClose.current = false;
     initialFormSnapshot.current = JSON.stringify(blank);
@@ -169,17 +175,17 @@ export default function Orders({ mode }) {
     if (!open || !editing || editing.id) return undefined;
     const timer = window.setTimeout(() => {
       try {
-        if (JSON.stringify(editing) === initialFormSnapshot.current && !whatsappMessage) {
+        if (JSON.stringify(editing) === initialFormSnapshot.current) {
           window.localStorage.removeItem(draftKey);
         } else {
           window.localStorage.setItem(draftKey, JSON.stringify({
-            savedAt: Date.now(), editing, whatsappMessage,
+            savedAt: Date.now(), editing, idempotencyKey: idempotencyKeyRef.current,
           }));
         }
       } catch { /* sem localStorage, sem rascunho */ }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [open, editing, whatsappMessage, draftKey]);
+  }, [open, editing, draftKey]);
   const handleSheetOpenChange = (nextOpen) => {
     if (!nextOpen && formIsDirty && !allowFormClose.current) {
       const message = editing?.id
@@ -189,21 +195,6 @@ export default function Orders({ mode }) {
     }
     allowFormClose.current = false;
     setOpen(nextOpen);
-  };
-  const readWhatsAppMessage = () => {
-    const result = parseOrderMessage(whatsappMessage, customers, products);
-    setMessageParseIssues(result.issues);
-    if (result.items.length === 0) {
-      toast.error(result.issues[0] || "Nenhum item reconhecido na mensagem");
-      return;
-    }
-    setEditing((current) => ({
-      ...current,
-      customer_id: result.customer?.id || "",
-      customer_name: result.customer?.name || "",
-      items: mergeDuplicateItems(result.items).items,
-    }));
-    toast.success(`${result.items.length} item(ns) montado(s). Confira cliente, produtos, tamanhos e quantidades antes de salvar.`);
   };
   const newOrderShortcut = location.state?.newOrderShortcut;
   useEffect(() => {
@@ -300,7 +291,11 @@ export default function Orders({ mode }) {
     .map((order) => order.id);
   const allVisibleSelected = shownOrders.length > 0 && selectedVisibleOrderIds.length === shownOrders.length;
   const openEdit = (o) => {
+    setGradeDraft(null);
     const copy = JSON.parse(JSON.stringify(o));
+    copy.expected_date = copy.expected_date ? String(copy.expected_date).slice(0, 10) : "";
+    copy.payment_due_date = copy.payment_due_date ? String(copy.payment_due_date).slice(0, 10) : "";
+    copy.delivery_type = copy.delivery_type || "";
     initialFormSnapshot.current = JSON.stringify(copy);
     allowFormClose.current = false;
     setFormError("");
@@ -328,10 +323,11 @@ export default function Orders({ mode }) {
       window.removeEventListener("afterprint", clearBatch);
     };
   }, [batchPrinting]);
-  const startFulfillment = (order, deliveryType = "ENTREGA") => {
+  const startFulfillment = (order, deliveryType) => {
     setFulfillment({
       order,
-      delivery_type: deliveryType,
+      delivery_type: deliveryType
+        || (DELIVERY_TYPE_LABELS[order.delivery_type] ? order.delivery_type : "ENTREGA"),
       vehicle_id: "",
       signature: "",
       signer_name: order.signer_name || "",
@@ -402,6 +398,39 @@ export default function Orders({ mode }) {
     items.splice(i + 1, 0, { ...source, size: "" });
     return { ...e, items };
   });
+  const toggleGrade = (lineIndex, item) => {
+    if (gradeDraft?.lineIndex === lineIndex && gradeDraft?.productId === item.product_id) {
+      setGradeDraft(null);
+      return;
+    }
+    setGradeDraft({
+      lineIndex,
+      productId: item.product_id,
+      quantities: gradeQuantitiesFromItems(editing.items, item.product_id),
+    });
+    window.setTimeout(() => {
+      document.querySelector(`[data-testid="grade-qty-${item.product_id}-0"]`)?.select();
+    }, 0);
+  };
+  const applyGrade = () => {
+    const product = prodById[gradeDraft?.productId];
+    if (!product) { setGradeDraft(null); return; }
+    const invalid = Object.values(gradeDraft.quantities)
+      .some((qty) => qty !== "" && qty != null && (!Number.isInteger(Number(qty)) || Number(qty) < 0));
+    if (invalid) {
+      toast.error("Na grade, informe quantidades inteiras (0 ou vazio ignora o tamanho)");
+      return;
+    }
+    const items = applySizeGrade(editing.items, product, gradeDraft.quantities);
+    if (items.length === editing.items.length
+        && JSON.stringify(items) === JSON.stringify(editing.items)) {
+      toast.info("Grade sem alterações");
+    } else {
+      setEditing((current) => ({ ...current, items }));
+      toast.success(`Grade aplicada: ${product.name}`);
+    }
+    setGradeDraft(null);
+  };
   const addReturnItem = (key) => setEditing(e => ({ ...e, [key]:[...(e[key]||[]), { product_id:"", name:"", size:"", qty:1, reason:"" }] }));
   const dismantlingInfo = (item, index) => {
     if (!editing || editing.id || editing.type !== "VENDA" || !item.product_id || !item.size) return null;
@@ -485,10 +514,18 @@ export default function Orders({ mode }) {
         return sizes.length > 0 && !sizes.some((size) => size.size === item.size);
       });
       if (invalidReturnSize) return fail("Selecione um tamanho cadastrado para o produto devolvido");
-      const payload = { ...editing, items: mergeDuplicateItems(editing.items).items };
+      const payload = {
+        ...editing,
+        items: mergeDuplicateItems(editing.items).items,
+        expected_date: editing.expected_date || null,
+        delivery_type: editing.delivery_type || null,
+        payment_due_date: editing.payment === "Prazo" ? (editing.payment_due_date || null) : null,
+      };
       const response = editing.id
         ? await api.put(`/orders/${editing.id}`, payload)
-        : await api.post("/orders", payload);
+        : await api.post("/orders", payload, {
+          headers: { "Idempotency-Key": idempotencyKeyRef.current || newIdempotencyKey() },
+        });
       const savedOrder = response.data;
       try { window.localStorage.removeItem(draftKey); } catch { /* ignore */ }
       allowFormClose.current = true;
@@ -553,33 +590,42 @@ export default function Orders({ mode }) {
     }
   };
 
+  // Pedido completo (detalhe + vendedor + trocas vinculadas) como sai na
+  // impressão/JPEG. Usado pela pré-visualização e pelo envio direto.
+  const buildPrintableOrder = useCallback(async (order) => {
+    let vendorToPrint = vendors.find((vendor) => vendor.id === order.vendor_id) || null;
+    const [orderResponse, vendorResponse] = await Promise.all([
+      api.get(`/orders/${order.id}`),
+      order.vendor_id
+        ? api.get(`/vendors/${order.vendor_id}`).catch((error) => {
+          if (error.response?.status === 404) return null;
+          throw error;
+        })
+        : Promise.resolve(null),
+    ]);
+    const orderToPrint = orderResponse.data;
+    vendorToPrint = vendorResponse?.data || vendorToPrint;
+    const linked = orders.filter((item) => item.original_order_id === order.id);
+    const merged = {
+      ...orderToPrint,
+      returned_items: [...(orderToPrint.returned_items || []), ...linked.flatMap((item) => (item.returned_items || []).map((returnedItem) => ({ ...returnedItem, reason: `${returnedItem.reason || ""} (#${item.number})` })))],
+      exchanged_items: [...(orderToPrint.exchanged_items || []), ...linked.filter((item) => item.type === "TROCA").flatMap((item) => (item.items || []).map((exchangedItem) => ({ ...exchangedItem, reason: `Item entregue na troca #${item.number}` })))],
+    };
+    const original = orders.find((item) => item.id === order.original_order_id);
+    return { order: { ...merged, original_number: original?.number }, vendor: vendorToPrint };
+  }, [orders, vendors]);
+
   const doPrint = useCallback(async (order, mode) => {
     setLoadingPrintOrderId(order.id);
     try {
-      let orderToPrint = order;
-      let vendorToPrint = vendors.find((vendor) => vendor.id === order.vendor_id) || null;
       if (mode === "a4") {
-        const [orderResponse, vendorResponse] = await Promise.all([
-          api.get(`/orders/${order.id}`),
-          order.vendor_id
-            ? api.get(`/vendors/${order.vendor_id}`).catch((error) => {
-              if (error.response?.status === 404) return null;
-              throw error;
-            })
-            : Promise.resolve(null),
-        ]);
-        orderToPrint = orderResponse.data;
-        vendorToPrint = vendorResponse?.data || vendorToPrint;
+        const printable = await buildPrintableOrder(order);
+        setPrinting(printable.order);
+        setPrintingVendor(printable.vendor);
+      } else {
+        setPrinting(order);
+        setPrintingVendor(vendors.find((vendor) => vendor.id === order.vendor_id) || null);
       }
-      const linked = orders.filter((item) => item.original_order_id === order.id);
-      const merged = {
-        ...orderToPrint,
-        returned_items: [...(orderToPrint.returned_items || []), ...linked.flatMap((item) => (item.returned_items || []).map((returnedItem) => ({ ...returnedItem, reason: `${returnedItem.reason || ""} (#${item.number})` })))],
-        exchanged_items: [...(orderToPrint.exchanged_items || []), ...linked.filter((item) => item.type === "TROCA").flatMap((item) => (item.items || []).map((exchangedItem) => ({ ...exchangedItem, reason: `Item entregue na troca #${item.number}` })))],
-      };
-      const original = orders.find((item) => item.id === order.original_order_id);
-      setPrinting({ ...merged, original_number: original?.number });
-      setPrintingVendor(vendorToPrint);
       setPrintMode(mode);
       return true;
     } catch (error) {
@@ -588,7 +634,7 @@ export default function Orders({ mode }) {
     } finally {
       setLoadingPrintOrderId("");
     }
-  }, [orders, vendors]);
+  }, [buildPrintableOrder, vendors]);
 
   const printSelectedOrders = async () => {
     const selectedOrders = shownOrders.filter((order) => selectedVisibleOrderIds.includes(order.id));
@@ -752,10 +798,9 @@ export default function Orders({ mode }) {
     await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
     window.setTimeout(() => window.print(), pdf ? 250 : 100);
   };
-  const createOrderJpeg = async () => {
-    if (!jpegTargetRef.current) throw new Error("Pré-visualização A4 indisponível");
+  const createOrderJpeg = async (element = jpegTargetRef.current) => {
+    if (!element) throw new Error("Layout A4 do pedido indisponível");
     if (document.fonts?.ready) await document.fonts.ready;
-    const element = jpegTargetRef.current;
     // Biblioteca pesada, usada só ao gerar a imagem do pedido: baixa sob demanda.
     const { default: html2canvas } = await import("html2canvas");
     const content = await html2canvas(element, {
@@ -783,11 +828,11 @@ export default function Orders({ mode }) {
       page.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Não foi possível gerar a imagem JPEG")), "image/jpeg", 0.95);
     });
   };
-  const downloadOrderJpeg = (blob) => {
+  const downloadOrderJpeg = (blob, order = printing) => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `pedido-${printing.number}-lokal-militar.jpg`;
+    link.download = `pedido-${order.number}-lokal-militar.jpg`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -808,7 +853,7 @@ export default function Orders({ mode }) {
   const registerWhatsAppShare = async (order) => {
     try {
       const { data } = await api.post(`/orders/${order.id}/whatsapp-shared`);
-      setPrinting(data);
+      setPrinting((current) => (current?.id === data.id ? data : current));
       setOrders((current) => current.map((item) => item.id === data.id ? data : item));
       toast.success("Envio pelo WhatsApp registrado");
     } catch (error) {
@@ -824,6 +869,42 @@ export default function Orders({ mode }) {
       toast.info("Envio não marcado. Você poderá compartilhar o pedido novamente quando quiser.");
     }
   };
+  // Compartilha o JPEG já gerado: folha nativa quando possível; senão baixa
+  // o arquivo, abre o WhatsApp e pede a confirmação de envio. Se o navegador
+  // bloquear navigator.share por perda do gesto do usuário (geração do JPEG
+  // é assíncrona), cai no mesmo fallback.
+  const shareOrderJpeg = async (order, blob) => {
+    const shareMessage = [
+      `Pedido #${order.number}`,
+      order.customer_name?.trim(),
+      "Lokal Militar",
+    ].filter(Boolean).join(" · ");
+    const file = new File([blob], `pedido-${order.number}-lokal-militar.jpg`, { type: "image/jpeg" });
+    const fallback = () => {
+      downloadOrderJpeg(blob, order);
+      const opened = window.open(`https://wa.me/?text=${encodeURIComponent(shareMessage)}`, "_blank", "noopener,noreferrer");
+      setPendingWhatsAppConfirmation(order);
+      toast.info(opened
+        ? "O JPEG foi salvo. Anexe-o no WhatsApp e volte aqui para confirmar o envio."
+        : "O JPEG foi salvo. Abra o WhatsApp, anexe a imagem e volte aqui para confirmar o envio.");
+    };
+    if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
+      fallback();
+      return;
+    }
+    try {
+      await navigator.share({ files: [file], title: shareMessage, text: shareMessage });
+      setPendingWhatsAppConfirmation(order);
+    } catch (error) {
+      if (error.name === "AbortError") {
+        toast.info("Compartilhamento cancelado");
+      } else if (error.name === "NotAllowedError") {
+        fallback();
+      } else {
+        throw error;
+      }
+    }
+  };
   const shareOrderOnWhatsApp = async () => {
     if (printMode !== "a4" || !jpegTargetRef.current || sharingJpeg) return;
     if (printing.whatsapp_shared_at && !window.confirm(
@@ -831,35 +912,35 @@ export default function Orders({ mode }) {
     )) return;
     setSharingJpeg(true);
     try {
-      const shareMessage = [
-        `Pedido #${printing.number}`,
-        printing.customer_name?.trim(),
-        "Lokal Militar",
-      ].filter(Boolean).join(" · ");
       const blob = await createOrderJpeg();
-      const file = new File([blob], `pedido-${printing.number}-lokal-militar.jpg`, { type: "image/jpeg" });
-      if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
-        downloadOrderJpeg(blob);
-        window.open(`https://wa.me/?text=${encodeURIComponent(shareMessage)}`, "_blank", "noopener,noreferrer");
-        setPendingWhatsAppConfirmation(printing);
-        toast.info("O JPEG foi salvo. Anexe-o no WhatsApp e volte aqui para confirmar o envio.");
-        return;
-      }
-      await navigator.share({
-        files: [file],
-        title: shareMessage,
-        text: shareMessage,
-      });
-      setPendingWhatsAppConfirmation(printing);
+      await shareOrderJpeg(printing, blob);
     } catch (error) {
-      if (error.name === "AbortError") {
-        toast.info("Compartilhamento cancelado");
-      } else {
-        console.error("Erro ao compartilhar pedido", error);
-        toast.error(error.response?.data?.detail || "Não foi possível compartilhar a imagem do pedido");
-      }
+      console.error("Erro ao compartilhar pedido", error);
+      toast.error(error.response?.data?.detail || "Não foi possível compartilhar a imagem do pedido");
     } finally {
       setSharingJpeg(false);
+    }
+  };
+  // Envio direto pelo botão "Não compartilhado": gera o JPEG a partir de uma
+  // renderização oculta do template, sem abrir a pré-visualização.
+  const directShareOnWhatsApp = async (order) => {
+    if (sharingOrderId) return;
+    setSharingOrderId(order.id);
+    try {
+      const printable = await buildPrintableOrder(order);
+      setShareTarget(printable);
+      // Espera a renderização oculta montar (fontes + layout) antes de capturar.
+      await new Promise((resolve) => window.requestAnimationFrame(
+        () => window.requestAnimationFrame(resolve),
+      ));
+      const blob = await createOrderJpeg(shareTargetRef.current);
+      await shareOrderJpeg(printable.order, blob);
+    } catch (error) {
+      console.error("Erro ao compartilhar pedido", error);
+      toast.error(error.response?.data?.detail || "Não foi possível compartilhar a imagem do pedido");
+    } finally {
+      setShareTarget(null);
+      setSharingOrderId("");
     }
   };
 
@@ -1198,6 +1279,9 @@ export default function Orders({ mode }) {
                   {o.type} · {(o.items || []).length} {(o.items || []).length === 1 ? "item" : "itens"}
                   {o.payment ? ` · ${o.payment}` : ""}
                   {o.vendor_name ? ` · Vendedor: ${o.vendor_name}` : ""}
+                  {DELIVERY_TYPE_LABELS[o.delivery_type] ? ` · ${DELIVERY_TYPE_LABELS[o.delivery_type]}` : ""}
+                  {o.expected_date ? ` · Prevista ${formatDateShort(o.expected_date)}` : ""}
+                  {o.payment === "Prazo" && o.payment_due_date ? ` · Vence ${formatDateShort(o.payment_due_date)}` : ""}
                 </p>
                 <div className="lm-record-badges">
                   {canChangeOrderStatus ? (
@@ -1229,14 +1313,14 @@ export default function Orders({ mode }) {
                     <button
                       type="button"
                       className="lm-record-badge"
-                      onClick={() => doPrint(o, "a4")}
-                      disabled={Boolean(loadingPrintOrderId)}
+                      onClick={() => directShareOnWhatsApp(o)}
+                      disabled={Boolean(sharingOrderId)}
                       aria-label={`Enviar pedido #${o.number} pelo WhatsApp`}
-                      title="Abrir tela de envio pelo WhatsApp"
+                      title="Enviar imagem do pedido pelo WhatsApp"
                       data-testid={`whatsapp-not-shared-${o.number}`}
                       style={{ minHeight: 32 }}
                     >
-                      <MessageCircle size={12} />Enviar no WhatsApp
+                      <MessageCircle size={12} />{sharingOrderId === o.id ? "Gerando imagem..." : "Enviar no WhatsApp"}
                     </button>
                   )}
                 </div>
@@ -1331,13 +1415,23 @@ export default function Orders({ mode }) {
                     <span>{o.number}</span>
                   </div>
                 </td>
-                <td>{formatDateShort(o.created_at)}</td>
+                <td>{formatDateShort(o.created_at)}
+                  {(o.expected_date || DELIVERY_TYPE_LABELS[o.delivery_type]) && (
+                    <span className="block text-[10px] text-neutral-500">
+                      {DELIVERY_TYPE_LABELS[o.delivery_type] || ""}{o.expected_date ? `${DELIVERY_TYPE_LABELS[o.delivery_type] ? " · " : ""}prev. ${formatDateShort(o.expected_date)}` : ""}
+                    </span>
+                  )}
+                </td>
                 <td>{o.type}</td>
                 <td>{o.customer_name || <span className="text-neutral-400">—</span>}</td>
                 <td>{o.vendor_name || <span className="text-neutral-400">—</span>}</td>
                 <td className="lm-num">{(o.items||[]).length}</td>
                 <td className="lm-num">{formatBRL(o.total||0)}</td>
-                <td>{o.payment}</td>
+                <td>{o.payment}
+                  {o.payment === "Prazo" && o.payment_due_date && (
+                    <span className="block text-[10px] text-neutral-500">vence {formatDateShort(o.payment_due_date)}</span>
+                  )}
+                </td>
                 <td>
                   {canChangeOrderStatus ? (
                     <select
@@ -1372,13 +1466,13 @@ export default function Orders({ mode }) {
                     <button
                       type="button"
                       className="text-[10px] text-neutral-500 underline decoration-dotted underline-offset-2 hover:text-[#4B5320] disabled:opacity-50"
-                      onClick={() => doPrint(o, "a4")}
-                      disabled={Boolean(loadingPrintOrderId)}
+                      onClick={() => directShareOnWhatsApp(o)}
+                      disabled={Boolean(sharingOrderId)}
                       aria-label={`Enviar pedido #${o.number} pelo WhatsApp`}
-                      title="Abrir tela de envio pelo WhatsApp"
+                      title="Enviar imagem do pedido pelo WhatsApp"
                       data-testid={`whatsapp-not-shared-${o.number}`}
                     >
-                      Não compartilhado
+                      {sharingOrderId === o.id ? "Gerando imagem..." : "Não compartilhado"}
                     </button>
                   )}
                 </td>
@@ -1429,6 +1523,24 @@ export default function Orders({ mode }) {
           </tbody>
         </table>
       </div>
+      )}
+
+      {shareTarget && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "fixed", left: -10000, top: 0, width: 794,
+            pointerEvents: "none", zIndex: -1, background: "#ffffff",
+          }}
+        >
+          <PrintOrderA4
+            order={shareTarget.order}
+            settings={settings}
+            customer={cust(shareTarget.order.customer_id)}
+            vendor={shareTarget.vendor}
+            captureRef={shareTargetRef}
+          />
+        </div>
       )}
 
       {printRoot && createPortal(
@@ -1523,32 +1635,6 @@ export default function Orders({ mode }) {
           <SheetHeader><SheetTitle className="lokal-stencil">{editing?.id?`Pedido #${editing.number}`:"Novo Pedido"}</SheetTitle></SheetHeader>
           {editing && (
             <div className="space-y-3 mt-4">
-              {!editing.id && editing.type === "VENDA" && (
-                <details className="rounded border border-neutral-300 bg-neutral-50 p-3">
-                  <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                    <ClipboardPaste size={16} /> Ler pedido copiado do WhatsApp
-                  </summary>
-                  <p className="mt-2 text-xs text-neutral-600">
-                    Cole o nome do cliente na primeira linha e, nas linhas seguintes, quantidade, produto e tamanho (ex.: Bruno Paracambi / 04 fardas PP).
-                  </p>
-                  <textarea
-                    className="input mt-2"
-                    rows={5}
-                    value={whatsappMessage}
-                    onChange={(event) => setWhatsappMessage(event.target.value)}
-                    placeholder={"Bruno Paracambi\n04 fardas PP\n04 fardas P"}
-                    data-testid="whatsapp-order-message"
-                  />
-                  <button type="button" className="lm-btn lm-btn-dark mt-2" onClick={readWhatsAppMessage} data-testid="parse-whatsapp-order">
-                    <ClipboardPaste size={14} /> Montar pedido
-                  </button>
-                  {messageParseIssues.length > 0 && (
-                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-800" role="status" data-testid="whatsapp-order-issues">
-                      {messageParseIssues.map((issue, index) => <li key={`${issue}-${index}`}>{issue}</li>)}
-                    </ul>
-                  )}
-                </details>
-              )}
               <label className="block"><div className="text-[11px] font-mono text-neutral-500">Cliente *</div>
                 <CustomerSearchSelect
                   customers={customers}
@@ -1583,7 +1669,7 @@ export default function Orders({ mode }) {
                       className="col-span-4 sm:col-span-5"
                       testid={`order-product-${i}`}
                     />
-                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>{ setItem(i,{size:e.target.value}); if (!isMobile && e.target.value) window.setTimeout(() => document.querySelector(`[data-testid="item-qty-${i}"]`)?.select(), 0); }} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
+                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>setItem(i,{size:e.target.value})} onKeyDown={e=>{ if (e.key === "Enter") { e.preventDefault(); if (!isMobile && e.currentTarget.value) document.querySelector(`[data-testid="item-qty-${i}"]`)?.select(); } }} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
                       <option value="">Tam</option>
                       {(prodById[it.product_id]?.sizes||[]).map(s=><option key={s.size} value={s.size}>{s.size} ({s.stock})</option>)}
                     </select>
@@ -1597,6 +1683,9 @@ export default function Orders({ mode }) {
                     </label>
                     <div className="col-span-2 sm:col-span-2 text-xs text-right" aria-label={`Subtotal do item ${i + 1}`}>Subtotal: {formatBRL(it.qty*it.unit_price)}</div>
                     <button type="button" className="col-span-1 sm:col-span-1 text-neutral-700" onClick={()=>duplicateItem(i)} aria-label={`Duplicar item ${i + 1}`} title="Duplicar linha (outro tamanho ou +1 na mesma linha)" data-testid={`duplicate-order-item-${i}`}><Copy size={14}/></button>
+                    {it.product_id && (prodById[it.product_id]?.sizes || []).length > 1 && (
+                      <button type="button" className="col-span-2 sm:col-span-1 inline-flex items-center gap-1 text-xs font-semibold text-[#4B5320] underline" onClick={()=>toggleGrade(i, it)} aria-expanded={gradeDraft?.lineIndex === i} title="Lançar quantidades por tamanho (grade)" data-testid={`grade-order-item-${i}`}><LayoutGrid size={14}/>Grade</button>
+                    )}
                     <button type="button" className="col-span-1 sm:col-span-1 text-red-700" onClick={()=>setEditing(current=>({...current, items:current.items.filter((_,x)=>x!==i)}))} aria-label={`Remover item ${i + 1}`} title="Remover este produto" data-testid={`remove-order-item-${i}`}><Trash2 size={14}/></button>
                       {(() => {
                         const info = dismantlingInfo(it, i);
@@ -1613,6 +1702,48 @@ export default function Orders({ mode }) {
                           </div>
                         );
                       })()}
+                    {gradeDraft?.lineIndex === i && gradeDraft?.productId === it.product_id && (
+                      <div className="col-span-4 sm:col-span-15 rounded border border-[#4B5320]/40 bg-[#4B5320]/5 p-3" data-testid={`size-grade-${i}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-sm font-semibold">Grade · {prodById[it.product_id]?.name}</div>
+                          <div className="text-[11px] text-neutral-600">Quantidade por tamanho (estoque entre parênteses). 0 ou vazio não lança.</div>
+                        </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
+                          {(prodById[it.product_id]?.sizes || []).map((sizeInfo, sizeIndex) => (
+                            <label key={sizeInfo.size} className="min-w-0">
+                              <span className="block text-[11px] font-semibold">{sizeInfo.size} <span className="font-normal text-neutral-500">({sizeInfo.stock})</span></span>
+                              <input
+                                className="input mt-1"
+                                type="number" min="0" step="1" inputMode="numeric"
+                                value={gradeDraft.quantities[sizeInfo.size] ?? ""}
+                                placeholder="0"
+                                aria-label={`Quantidade tamanho ${sizeInfo.size}`}
+                                data-testid={`grade-qty-${it.product_id}-${sizeIndex}`}
+                                onChange={(event) => setGradeDraft((current) => current && ({
+                                  ...current,
+                                  quantities: { ...current.quantities, [sizeInfo.size]: event.target.value },
+                                }))}
+                                onKeyDown={(event) => {
+                                  if (event.key !== "Enter") return;
+                                  event.preventDefault();
+                                  const next = document.querySelector(`[data-testid="grade-qty-${it.product_id}-${sizeIndex + 1}"]`);
+                                  if (next) next.select(); else applyGrade();
+                                }}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs text-neutral-700">
+                            Total na grade: {Object.values(gradeDraft.quantities).reduce((sum, qty) => sum + (Number(qty) || 0), 0)} peça(s)
+                          </div>
+                          <div className="flex gap-2">
+                            <button type="button" className="lm-btn lm-btn-outline" onClick={() => setGradeDraft(null)} data-testid="grade-cancel">Cancelar</button>
+                            <button type="button" className="lm-btn lm-btn-olive" onClick={applyGrade} data-testid="grade-apply">Aplicar grade</button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     </div>
                 ))}
               </div>
@@ -1629,6 +1760,21 @@ export default function Orders({ mode }) {
               {orderTotals(editing.items, editing.discount).discountExceedsSubtotal && (
                 <p className="text-xs text-red-700" role="alert">O desconto não pode ser maior que o subtotal ({formatBRL(orderTotals(editing.items, editing.discount).subtotal)}).</p>
               )}
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <label><div className="text-[11px] font-mono text-neutral-500">Tipo de entrega</div>
+                  <select className="input" value={editing.delivery_type || ""} onChange={e=>setEditing({...editing, delivery_type:e.target.value})} data-testid="order-delivery-type">
+                    <option value="">A definir</option>
+                    <option value="ENTREGA">Entrega</option>
+                    <option value="RETIRADA">Retirada pelo cliente</option>
+                    <option value="CORREIO">Correio/transportadora</option>
+                  </select></label>
+                <label><div className="text-[11px] font-mono text-neutral-500">Data prevista</div>
+                  <input type="date" className="input" value={editing.expected_date || ""} onChange={e=>setEditing({...editing, expected_date:e.target.value})} data-testid="order-expected-date"/></label>
+                {editing.payment === "Prazo" && (
+                  <label><div className="text-[11px] font-mono text-neutral-500">Vencimento (prazo)</div>
+                    <input type="date" className="input" value={editing.payment_due_date || ""} onChange={e=>setEditing({...editing, payment_due_date:e.target.value})} data-testid="order-payment-due-date"/></label>
+                )}
+              </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <label><div className="text-[11px] font-mono text-neutral-500">Tipo</div>
                   <select className="input" value={editing.type} onChange={e=>setEditing({...editing, type:e.target.value})}>
