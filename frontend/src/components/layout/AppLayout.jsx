@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   LayoutDashboard, Package, Boxes, ShoppingCart, Repeat, Users, Tag, Truck,
-  Wrench, Fuel, DollarSign, Settings, LogOut, Menu, X, Car, Bell, BellRing, Check
+  Wrench, Fuel, DollarSign, Settings, LogOut, Menu, X, Car, Bell, BellRing, Check, Palette
 } from "lucide-react";
 
 const items = [
@@ -24,6 +24,7 @@ const items = [
   { to: "/veiculos", label: "Veículos", icon: Car },
   { to: "/comissoes", label: "Comissões", icon: DollarSign },
   { to: "/gastos-pagamentos", label: "Gastos & Pagamentos", icon: DollarSign, adminOnly: true },
+  { to: "/agente-design", label: "Agente de Design", icon: Palette, adminOnly: true },
   { to: "/insumos", label: "Insumos", icon: Package },
   { to: "/viagens", label: "Viagens & Rotas", icon: Fuel },
   { to: "/manutencao", label: "Manutenção Veículo", icon: Wrench },
