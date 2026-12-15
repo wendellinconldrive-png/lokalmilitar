@@ -7,6 +7,7 @@ import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import useIsMobile from "@/hooks/useIsMobile";
 import { getMountableQuantity, getMountableSizes } from "@/lib/mountableProducts";
 
 const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
@@ -164,6 +165,7 @@ export default function Products() {
   const [loading, setLoading] = useState(true);
   const [params, setParams] = useSearchParams();
   const { run: withSubmitLock, isPending } = useSubmitLock();
+  const isMobile = useIsMobile();
 
   const load = async () => {
     setLoading(true);
@@ -315,6 +317,62 @@ export default function Products() {
       </div>
 
       {showMountable && <p className="mb-3 text-sm text-neutral-600">Mostrando produtos que podem ser montados com o estoque atual dos componentes.</p>}
+      {isMobile ? (
+        <div className="lm-cards" data-testid="products-cards">
+          {filtered.map((p) => {
+            const parents = parentsOf(p.id);
+            const total = (p.sizes || []).reduce((sum, x) => sum + Number(x.stock || 0), 0);
+            const anyLow = (p.sizes || []).some((x) => Number(x.stock_min) > 0 && Number(x.stock) <= Number(x.stock_min));
+            return (
+              <article key={p.id} className="lm-record-card" data-testid={`product-row-${p.sku}`}>
+                <div className="lm-record-head">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ProductThumbnail product={p} />
+                    <span className="lm-record-title">{p.name}</span>
+                  </div>
+                  {total === 0
+                    ? <span className="lm-record-badge late">Sem estoque</span>
+                    : anyLow
+                      ? <span className="lm-record-badge warn">Estoque baixo</span>
+                      : <span className="lm-record-badge ok">Em estoque</span>}
+                </div>
+                <p className="lm-record-meta">
+                  {[p.sku, catName(p.category_id), categories.find((c) => c.id === p.subcategory_id)?.name, p.color, p.brand].filter(Boolean).join(" · ")}
+                  {p.shelf ? ` · Prat. ${p.shelf}` : ""}
+                </p>
+                <div className="mt-2"><SizeChips sizes={p.sizes} /></div>
+                {(p.linked_ids || []).length > 0 && <div className="text-[11px] text-[#4B5320] font-semibold mt-1">↳ Monta com: {p.linked_ids.map((id) => byId[id]?.name).filter(Boolean).join(" + ")}</div>}
+                {showMountable && <div className="text-[11px] text-[#4B5320] font-semibold mt-1" data-testid={`mount-availability-${p.sku}`}>
+                  Disponível para montar: {getMountableSizes(p, byId).map(({ size, quantity }) => `${size} (até ${quantity})`).join(", ")}
+                </div>}
+                {parents.length > 0 && <div className="text-[11px] text-[#9c7209] font-semibold mt-1">↳ Vinculado a: {parents.map((x) => x.name).join(", ")}</div>}
+                <dl className="lm-record-fields">
+                  <div className="lm-record-field"><dt>Total em estoque</dt><dd className="lm-num">{total} un</dd></div>
+                  <div className="lm-record-field"><dt>Custo</dt><dd className="lm-num">{formatBRL(p.cost)}</dd></div>
+                  <div className="lm-record-field"><dt>Comissão</dt><dd className="lm-num">{formatBRL(p.commission ?? 1)}</dd></div>
+                </dl>
+                <div className="lm-record-foot">
+                  <span className="lm-record-total">{formatBRL(p.price)}</span>
+                  <div className="lm-record-actions">
+                    {(p.linked_ids || []).length > 0 && <>
+                      <button className="lm-card-act" title="Desmontar" aria-label={`Desmontar ${p.name}`} onClick={() => setDesmontar(p)} data-testid={`desmontar-${p.sku}`}><Scissors size={17} /></button>
+                      <button className="lm-card-act" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={17} /></button>
+                    </>}
+                    <button className="lm-card-act" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={17} /></button>
+                    <button className="lm-card-act danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={17} /></button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+          {loading && products.length === 0 && [0, 1, 2, 3].map((item) => (
+            <div key={`skeleton-${item}`} className="lm-skeleton" style={{ height: 120 }} aria-hidden="true" />
+          ))}
+          {!loading && filtered.length === 0 && (
+            <div className="lm-cards-empty">{showMountable ? "Nenhum produto pode ser montado com o estoque atual." : search || categoryFilter ? "Nenhum produto encontrado para esta busca/filtro." : "Nenhum produto cadastrado."}</div>
+          )}
+        </div>
+      ) : (
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
           <thead><tr><th></th><th>Produto</th><th>Categoria</th><th>Estoque por tamanho</th><th className="lm-num">Total</th><th className="lm-num">Custo</th><th className="lm-num">Venda</th><th className="lm-num">Comissão</th><th>Prat.</th><th className="lm-actions-cell">Ações</th></tr></thead>
@@ -360,6 +418,7 @@ export default function Products() {
           </tbody>
         </table>
       </div>
+      )}
 
       {desmontar && <DesmontarDialog product={desmontar} byId={byId} onClose={() => setDesmontar(null)} onDone={() => { setDesmontar(null); load(); }} />}
       {montar && <MontarDialog product={montar} byId={byId} onClose={() => setMontar(null)} onDone={() => { setMontar(null); load(); }} />}

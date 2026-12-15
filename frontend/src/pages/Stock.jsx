@@ -2,12 +2,13 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
-import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal } from "lucide-react";
+import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal, Minus } from "lucide-react";
 import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import useIsMobile from "@/hooks/useIsMobile";
 import { useAuth } from "@/contexts/AuthContext";
 import { getStockHistoryRows } from "@/lib/stockHistory";
 import { groupRowsByProduct, stockRowHighlightClass } from "@/lib/utils";
@@ -121,6 +122,7 @@ export default function Stock() {
   const [countedQuantities, setCountedQuantities] = useState({});
   const [loading, setLoading] = useState(true);
   const { run: withSubmitLock, isPending } = useSubmitLock();
+  const isMobile = useIsMobile();
 
   const load = async () => {
     setLoading(true);
@@ -161,7 +163,7 @@ export default function Stock() {
   );
   const allRows = useMemo(() => products.flatMap((p) => (p.sizes || []).map((s) => ({
     id: `${p.id}:${s.size}`, product_id: p.id, sku: p.sku, name: p.name, cat: catMap[p.category_id] || "-", subcategory_id: p.subcategory_id || "", subcategory: catMap[p.subcategory_id] || "", size: s.size, stock: Number(s.stock || 0),
-    min: Number(s.stock_min || 0), cost: p.cost, price: p.price, shelf: p.shelf,
+    min: Number(s.stock_min || 0), cost: p.cost, price: p.price, shelf: p.shelf, color: p.color || "",
   }))), [products, catMap]);
   const rows = useMemo(() => allRows.filter((r) => (!cat || r.cat === cat) && (!subcategory || r.subcategory_id === subcategory) && (!onlyLow || (r.min > 0 && r.stock <= r.min))
     && (!deferredQ || (r.name + r.sku + r.size).toLowerCase().includes(deferredQ.toLowerCase()))),
@@ -376,6 +378,22 @@ export default function Stock() {
     ));
   }, [movements, orders, q]);
 
+  const toggleStockGroup = (id) => setExpandedGroups((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const openEntryFor = (row) => {
+    setForm({ ...BLANK, kind: "ENTRADA" });
+    setEntryItems([{ product_id: row.product_id, size: row.size || "", qty: 1 }]);
+    setModal("in");
+  };
+  const openExitFor = (row) => {
+    setForm({ ...BLANK, kind: "SAIDA", product_id: row.product_id, size: row.size || "" });
+    setModal("out");
+  };
+
   return (
     <div data-testid="stock-page">
       <div className="lm-page-head flex items-end justify-between gap-3 flex-wrap">
@@ -450,6 +468,154 @@ export default function Stock() {
         </FilterMenu>
       </div>
 
+      {isMobile ? (
+        tab === "posicao" ? (
+          <div className="lm-cards" data-testid="stock-cards">
+            {groupedRows.map(({ id, variants, product: r }) => {
+              const isGroup = variants.length > 1;
+              const isExpanded = expandedGroups.has(id);
+              const groupStock = variants.reduce((total, variant) => total + variant.stock, 0);
+              const groupMin = variants.reduce((total, variant) => total + variant.min, 0);
+              const groupIsLow = variants.some((variant) => variant.min > 0 && variant.stock <= variant.min);
+              const level = groupMin > 0 ? Math.min(100, Math.round((groupStock / (groupMin * 2)) * 100)) : (groupStock > 0 ? 100 : 0);
+              const single = isGroup ? null : variants[0];
+              return (
+                <article key={id} className="lm-record-card" data-testid={`stock-card-${id}`}>
+                  <div className="lm-record-head">
+                    <span className="lm-record-title">{r.name}{single ? ` · ${single.size}` : ""}</span>
+                    <span className="lm-record-total">{groupStock} un</span>
+                  </div>
+                  <p className="lm-record-meta">
+                    {[r.sku, r.cat, r.color, r.shelf ? `Prat. ${r.shelf}` : ""].filter(Boolean).join(" · ")}
+                    {isGroup ? ` · ${variants.length} variedades` : ""}
+                    {groupMin > 0 ? ` · mínimo ${groupMin}` : ""}
+                  </p>
+                  <div className={`lm-stock-bar ${groupIsLow ? "low" : ""}`} role="img" aria-label={groupIsLow ? "Estoque abaixo do mínimo" : "Nível de estoque"}>
+                    <i style={{ width: `${level}%` }} />
+                  </div>
+                  {groupIsLow && (
+                    <div className="lm-record-badges">
+                      <span className="lm-record-badge late">{groupStock === 0 ? "Sem estoque" : "Abaixo do mínimo"}</span>
+                    </div>
+                  )}
+                  {isGroup && (
+                    <button
+                      type="button"
+                      className="lm-chip-btn mt-2"
+                      onClick={() => toggleStockGroup(id)}
+                      aria-expanded={isExpanded}
+                      aria-label={`${isExpanded ? "Recolher" : "Expandir"} variedades de ${r.name}`}
+                      data-testid={`stock-group-toggle-${id}`}
+                    >
+                      {isExpanded ? "Ocultar tamanhos" : `Ver ${variants.length} tamanhos`}
+                    </button>
+                  )}
+                  {isGroup && isExpanded && (
+                    <div className="lm-record-items">
+                      {variants.map((variant) => (
+                        <div key={variant.id} className="lm-record-item">
+                          <span>
+                            Tam. {variant.size}
+                            <span className="sub"> · mín. {variant.min}{variant.min > 0 && variant.stock <= variant.min ? " · baixo" : ""}</span>
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <span className="val">{variant.stock} un</span>
+                            <button type="button" className="lm-card-act" title="Entrada deste tamanho" aria-label={`Entrada de ${variant.name}, tamanho ${variant.size}`} onClick={() => openEntryFor(variant)} data-testid={`stock-entry-${variant.id}`}><Plus size={17} /></button>
+                            <button type="button" className="lm-card-act" title="Saída deste tamanho" aria-label={`Saída de ${variant.name}, tamanho ${variant.size}`} onClick={() => openExitFor(variant)} data-testid={`stock-exit-${variant.id}`}><Minus size={17} /></button>
+                            <button type="button" className="lm-card-act" title="Imprimir etiqueta deste tamanho" aria-label={`Imprimir etiqueta de ${variant.name}, tamanho ${variant.size}`} onClick={() => printShelfLabels([variant])} data-testid={`print-shelf-label-${variant.id}`}><Tag size={16} /></button>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="lm-record-foot">
+                    <span className="lm-record-meta">Custo {formatBRL(r.cost)} · Venda {formatBRL(r.price)}</span>
+                    <div className="lm-record-actions">
+                      {single && <>
+                        <button type="button" className="lm-card-act" title="Entrada de estoque" aria-label={`Entrada de ${r.name}, tamanho ${single.size}`} onClick={() => openEntryFor(single)} data-testid={`stock-entry-${single.id}`}><Plus size={17} /></button>
+                        <button type="button" className="lm-card-act" title="Saída / avaria" aria-label={`Saída de ${r.name}, tamanho ${single.size}`} onClick={() => openExitFor(single)} data-testid={`stock-exit-${single.id}`}><Minus size={17} /></button>
+                      </>}
+                      <button
+                        type="button"
+                        className="lm-card-act"
+                        title="Imprimir etiqueta(s) de prateleira"
+                        aria-label={`Imprimir etiquetas de ${r.name}`}
+                        onClick={() => printShelfLabels(variants.filter((variant) => variant.stock > 0))}
+                        data-testid={`print-shelf-label-${id}`}
+                      >
+                        <Tag size={16} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+            {loading && rows.length === 0 && [0, 1, 2, 3].map((item) => (
+              <div key={`skeleton-${item}`} className="lm-skeleton" style={{ height: 110 }} aria-hidden="true" />
+            ))}
+            {!loading && rows.length === 0 && (
+              <div className="lm-cards-empty">{q || cat || subcategory || onlyLow ? "Nenhum item encontrado para esta busca/filtro." : "Nenhum item em estoque."}</div>
+            )}
+          </div>
+        ) : (
+          <div className="lm-cards" data-testid="stock-history-cards">
+            {movs.map((m) => (
+              <article key={m.id} className="lm-record-card">
+                <div className="lm-record-head">
+                  <span className="lm-record-title">{m.product_name}</span>
+                  <span className="lm-record-date">{formatDate(m.created_at)}</span>
+                </div>
+                <div className="lm-record-badges">
+                  <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
+                  <span className="lm-record-badge">Tam. {m.size || "—"}</span>
+                  <span className="lm-record-badge">
+                    {m.historyKind === "BALANCO" && m.previous_quantity != null && m.quantity_after != null
+                      ? `${m.previous_quantity} → ${m.quantity_after}`
+                      : `Qtd. ${m.qty}`}
+                  </span>
+                  {m.groupedCount > 1 && <span className="lm-record-badge">{m.groupedCount} movimentações</span>}
+                </div>
+                {(m.reason || m.nf) && (
+                  <p className="lm-record-meta">{[m.reason, m.nf ? `NF ${m.nf}` : ""].filter(Boolean).join(" · ")}
+                    {m.stock_sync_ignored && <span> (histórico, sem impacto no estoque)</span>}
+                  </p>
+                )}
+                {m.expectedQty != null && (
+                  <p className={`lm-record-meta ${m.reconciliation === "matched" ? "" : "font-semibold text-red-700"}`} data-testid="stock-history-reconciliation">
+                    Venda esperada: {m.expectedQty}
+                    {m.reconciliation === "matched" ? " · OK" : m.reconciliation === "missing" ? " · Sem saída" : ` · Histórico ${m.qty > m.expectedQty ? "+" : ""}${m.qty - m.expectedQty}`}
+                  </p>
+                )}
+                <div className="lm-record-foot">
+                    <span className="lm-record-meta">
+                      {m.order_id ? `Pedido #${m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}` : "Movimentação manual"}
+                    </span>
+                    <div className="lm-record-actions">
+                      {m.order_id && (
+                        <button type="button" className="lm-card-act" aria-label="Abrir impressão A4 do pedido" title="Imprimir pedido" onClick={() => printOrder(m.order_id)}><ExternalLink size={16} /></button>
+                      )}
+                      {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
+                        <button
+                          type="button"
+                          className="lm-btn lm-btn-outline"
+                          onClick={() => repairOrderStock(m.order_id)}
+                          disabled={repairingOrders.has(m.order_id)}
+                          data-testid={`repair-order-stock-${m.order_id}`}
+                        >
+                          {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
+                        </button>
+                      )}
+                      {!m.order_id && (
+                        <button type="button" className="lm-card-act danger" aria-label="Excluir movimentação e estornar estoque" title="Excluir movimentação" onClick={() => delMov(m.id)}><Trash2 size={16} /></button>
+                      )}
+                    </div>
+                </div>
+              </article>
+            ))}
+            {movs.length === 0 && <div className="lm-cards-empty">Sem movimentações.</div>}
+          </div>
+        )
+      ) : (
       <div className="lm-table-wrap overflow-x-auto">
         {tab === "posicao" ? (
           <table className="lm-table">
@@ -586,6 +752,7 @@ export default function Stock() {
           </table>
         )}
       </div>
+      )}
 
       <Dialog open={!!modal} onOpenChange={(o) => !o && setModal(null)}>
         <DialogContent data-testid="stock-modal">

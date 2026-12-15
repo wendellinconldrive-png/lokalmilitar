@@ -307,3 +307,60 @@ select option:checked, select option:focus, select option:hover {
   .lm-icon-btn { width: 44px; height: 44px; }
   .lm-toolbar > .lm-btn { flex: 1 1 auto; }
 }
+
+/* Cartões de registro no celular (substituem as tabelas abaixo de 768px) */
+.lm-cards { display: flex; flex-direction: column; gap: 10px; }
+.lm-record-card {
+  background: var(--cream); color: var(--panel-fg);
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px 14px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+}
+.lm-record-card.is-late { border-color: #e3b341; background: color-mix(in srgb, var(--cream) 82%, #f3d9a4); }
+.lm-record-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lm-record-title { font-family: var(--font-head); font-weight: 700; font-size: 1.05rem; line-height: 1.2; overflow-wrap: anywhere; }
+.lm-record-date { color: var(--muted-text-color); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lm-record-client { font-weight: 700; font-size: 15px; margin-top: 6px; overflow-wrap: anywhere; }
+.lm-record-meta { color: var(--muted-text-color); font-size: 13px; line-height: 1.5; margin-top: 2px; overflow-wrap: anywhere; }
+.lm-record-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.lm-record-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 3px 9px; background: var(--chip); color: var(--panel-fg); }
+.lm-record-badge.ok { background: #d3e4bd; color: #33531c; }
+.lm-record-badge.warn { background: #f3d9a4; color: #7a5410; }
+.lm-record-badge.late { background: #f2c4b8; color: #8a2c18; }
+.lm-record-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px;
+}
+.lm-record-total { font-family: var(--font-head); font-weight: 700; font-size: 1.05rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lm-record-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.lm-card-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 9px;
+  background: var(--chip); color: var(--system-text-color);
+}
+.lm-card-act:hover { background: color-mix(in srgb, var(--chip) 70%, var(--khaki)); }
+.lm-card-act.danger { background: color-mix(in srgb, var(--chip) 60%, #f2c4b8); }
+.lm-card-act.danger:hover { background: #f8d7d7; color: #b42318; }
+.lm-card-act:disabled { opacity: .5; cursor: not-allowed; }
+.lm-record-check { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -8px 0 -8px -10px; cursor: pointer; }
+.lm-record-check input { width: 20px; height: 20px; accent-color: var(--olive); }
+.lm-record-expand {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; margin: -8px -10px -8px 0; border-radius: 9px; color: var(--muted-text-color);
+}
+.lm-record-items { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.lm-record-item { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px; }
+.lm-record-item .sub { color: var(--muted-text-color); font-size: 12px; }
+.lm-record-item .val { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lm-record-fields { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.lm-record-field { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 13px; }
+.lm-record-field dt { color: var(--muted-text-color); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.lm-record-field dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.lm-stock-bar { height: 8px; background: var(--chip); border-radius: 999px; margin-top: 10px; overflow: hidden; }
+.lm-stock-bar > i { display: block; height: 100%; background: var(--olive); border-radius: 999px; }
+.lm-stock-bar.low > i { background: #c0392b; }
+.lm-cards-empty {
+  background: var(--cream); border: 1px solid var(--line); border-radius: 12px;
+  padding: 28px 16px; text-align: center; color: var(--muted-text-color); font-size: 13px;
+}
+.lm-cards-select-all { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; min-height: 44px; cursor: pointer; }
+.lm-cards-select-all input { width: 20px; height: 20px; accent-color: var(--olive); }

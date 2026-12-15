@@ -12,6 +12,7 @@ import CustomerSearchSelect from "@/components/CustomerSearchSelect";
 import CustomerSignaturePad from "@/components/CustomerSignaturePad";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
 import { parseOrderMessage } from "@/lib/orderMessageParser";
 
@@ -96,6 +97,7 @@ export default function Orders({ mode }) {
   const pendingProductFocusIndex = useRef(null);
   const [printRoot, setPrintRoot] = useState(null);
   const { run: withSubmitLock, isPending } = useSubmitLock();
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     const root = document.createElement("div");
@@ -754,6 +756,18 @@ export default function Orders({ mode }) {
 
   const cust = (id) => customers.find(c=>c.id===id);
 
+  const toggleOrderSelection = (orderId) => setSelectedOrderIds((current) => (
+    current.includes(orderId) ? current.filter((id) => id !== orderId) : [...current, orderId]
+  ));
+  const toggleOrderExpanded = (orderId) => setExpandedOrderIds((current) => (
+    current.includes(orderId) ? current.filter((id) => id !== orderId) : [...current, orderId]
+  ));
+  const toggleSelectAllVisible = () => setSelectedOrderIds((current) => (
+    allVisibleSelected
+      ? current.filter((id) => !shownOrders.some((order) => order.id === id))
+      : [...new Set([...current, ...shownOrders.map((order) => order.id)])]
+  ));
+
   return (
     <div data-testid="orders-page">
       <header className="lm-page-head flex items-end justify-between flex-wrap gap-2">
@@ -769,6 +783,31 @@ export default function Orders({ mode }) {
       {isTrocas && (
         <section className="lm-card p-3 mb-3" aria-label="Trocas e devoluções" data-testid="order-embedded-returns">
           <h2 className="font-head text-sm mb-2">Trocas e devoluções</h2>
+          {isMobile ? (
+            <div className="lm-cards" data-testid="returns-cards">
+              {exchangeReturnRecords.map((item) => (
+                <article key={item.id} className="lm-record-card">
+                  <div className="lm-record-head">
+                    <span className="lm-record-title">Pedido #{item.order_number}</span>
+                    <span className="lm-record-date">{formatDateShort(item.fulfilled_at)}</span>
+                  </div>
+                  <div className="lm-record-client">{item.customer_name || "—"}</div>
+                  <p className="lm-record-meta">
+                    {item.name || prodById[item.product_id]?.name || "Produto"}
+                    {item.size ? ` · Tam. ${item.size}` : ""} · Qtd. {item.qty}
+                    {item.reason ? ` · ${item.reason}` : ""}
+                  </p>
+                  <div className="lm-record-badges">
+                    <span className="lm-record-badge">{item.type_label}</span>
+                    <span className="lm-record-badge">{item.status}</span>
+                  </div>
+                </article>
+              ))}
+              {exchangeReturnRecords.length === 0 && (
+                <div className="lm-cards-empty">Nenhuma troca ou devolução encontrada.</div>
+              )}
+            </div>
+          ) : (
           <div className="lm-table-wrap overflow-x-auto">
             <table className="lm-table">
               <thead><tr><th>Pedido</th><th>Data</th><th>Cliente</th><th>Produto</th><th>Tamanho</th><th>Qtd.</th><th>Motivo</th><th>Tipo</th><th>Status</th></tr></thead>
@@ -792,6 +831,7 @@ export default function Orders({ mode }) {
               </tbody>
             </table>
           </div>
+          )}
         </section>
       )}
 
@@ -964,7 +1004,140 @@ export default function Orders({ mode }) {
         </>
       )}
 
-      {!isTrocas && (
+      {!isTrocas && isMobile && (
+        <div className="lm-cards" data-testid="orders-cards">
+          {shownOrders.length > 0 && (
+            <label className="lm-cards-select-all">
+              <input
+                type="checkbox"
+                aria-label="Selecionar todos os pedidos exibidos"
+                checked={allVisibleSelected}
+                onChange={toggleSelectAllVisible}
+                data-testid="select-all-visible-orders"
+              />
+              Selecionar todos ({shownOrders.length})
+              {selectedVisibleOrderIds.length > 0 && <span className="lm-record-meta">· {selectedVisibleOrderIds.length} selecionado(s)</span>}
+            </label>
+          )}
+          {shownOrders.map((o) => {
+            const isLate = o.status === "Separado" && separatedDateValue(o) < today;
+            const isExpanded = expandedOrderIds.includes(o.id);
+            return (
+              <article key={o.id} className={`lm-record-card ${isLate ? "is-late" : ""}`} data-testid={`order-card-${o.number}`}>
+                <div className="lm-record-head">
+                  <span className="flex items-center min-w-0">
+                    <label className="lm-record-check">
+                      <input
+                        type="checkbox"
+                        checked={selectedOrderIds.includes(o.id)}
+                        onChange={() => toggleOrderSelection(o.id)}
+                        aria-label={`Selecionar pedido ${o.number}`}
+                        data-testid={`select-order-${o.number}`}
+                      />
+                    </label>
+                    <span className="lm-record-title">#{o.number}</span>
+                  </span>
+                  <span className="flex items-center">
+                    <span className="lm-record-date">{formatDateShort(o.created_at)}</span>
+                    <button
+                      type="button"
+                      className="lm-record-expand"
+                      onClick={() => toggleOrderExpanded(o.id)}
+                      aria-expanded={isExpanded}
+                      aria-label={`${isExpanded ? "Ocultar" : "Mostrar"} produtos do pedido ${o.number}`}
+                      title={`${isExpanded ? "Ocultar" : "Mostrar"} produtos do pedido`}
+                      data-testid={`toggle-order-products-${o.number}`}
+                    >
+                      <ChevronDown size={18} className={`transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+                    </button>
+                  </span>
+                </div>
+                <div className="lm-record-client">{o.customer_name || "—"}</div>
+                <p className="lm-record-meta">
+                  {o.type} · {(o.items || []).length} {(o.items || []).length === 1 ? "item" : "itens"}
+                  {o.payment ? ` · ${o.payment}` : ""}
+                  {o.vendor_name ? ` · Vendedor: ${o.vendor_name}` : ""}
+                </p>
+                <div className="lm-record-badges">
+                  {canChangeOrderStatus ? (
+                    <select
+                      className="lm-input !w-auto !py-2 text-sm font-semibold"
+                      value={o.status}
+                      onChange={(event) => changeOrderStatus(o, event.target.value)}
+                      aria-label={`Status do pedido #${o.number}`}
+                      data-testid={`order-status-${o.number}`}
+                    >
+                      {!editableOrderStatuses.includes(o.status) && <option disabled>{o.status}</option>}
+                      {editableOrderStatuses.map((status) => <option key={status}>{status}</option>)}
+                    </select>
+                  ) : (
+                    <span className="lm-record-badge">{o.status}</span>
+                  )}
+                  {isLate && (
+                    <span className="lm-record-badge warn" title="Pedido separado em um dia anterior">⚠ Separado de dia anterior</span>
+                  )}
+                  {o.whatsapp_shared_at ? (
+                    <span
+                      className="lm-record-badge ok"
+                      title={`Compartilhado em ${formatDateShort(o.whatsapp_shared_at)} · ${o.whatsapp_share_count || 1} vez(es)`}
+                      data-testid={`whatsapp-shared-${o.number}`}
+                    >
+                      <MessageCircle size={12} />WhatsApp compartilhado
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="lm-record-badge"
+                      onClick={() => doPrint(o, "a4")}
+                      disabled={Boolean(loadingPrintOrderId)}
+                      aria-label={`Enviar pedido #${o.number} pelo WhatsApp`}
+                      title="Abrir tela de envio pelo WhatsApp"
+                      data-testid={`whatsapp-not-shared-${o.number}`}
+                      style={{ minHeight: 32 }}
+                    >
+                      <MessageCircle size={12} />Enviar no WhatsApp
+                    </button>
+                  )}
+                </div>
+                {isExpanded && (
+                  <div className="lm-record-items" data-testid={`order-products-${o.number}`}>
+                    {(o.items || []).length > 0 ? (o.items || []).map((item, index) => (
+                      <div key={`${item.product_id || item.name || "item"}-${index}`} className="lm-record-item" data-testid={`order-product-${o.number}-${index}`}>
+                        <span>
+                          {item.name || prodById[item.product_id]?.name || "Produto"}
+                          <span className="sub"> · {item.size || "-"} · {item.qty} × {formatBRL(Number(item.unit_price || 0))}</span>
+                        </span>
+                        <span className="val">{formatBRL(Number(item.subtotal ?? Number(item.qty || 0) * Number(item.unit_price || 0)))}</span>
+                      </div>
+                    )) : (
+                      <div className="text-center text-xs text-neutral-500 py-2">Este pedido não possui produtos.</div>
+                    )}
+                  </div>
+                )}
+                <div className="lm-record-foot">
+                  <span className="lm-record-total">{formatBRL(o.total || 0)}</span>
+                  <div className="lm-record-actions">
+                    <button className="lm-card-act" aria-label={`Editar pedido ${o.number}`} title="Editar" onClick={() => openEdit(o)} data-testid={`edit-order-${o.number}`}><Edit size={17} /></button>
+                    {!["Entregue", "Retirado"].includes(o.status) && (
+                      <button className="lm-card-act" aria-label={`Registrar entrega ou retirada do pedido ${o.number}`} onClick={() => startFulfillment(o)} title="Registrar entrega ou retirada" data-testid={`fulfill-order-${o.number}`}><Truck size={17} /></button>
+                    )}
+                    <button className="lm-card-act" aria-label={`Imprimir pedido ${o.number}`} title="Imprimir" onClick={() => doPrint(o, "a4")} disabled={Boolean(loadingPrintOrderId)} data-testid={`print-a4-${o.number}`}><Printer size={17} /></button>
+                    <button className="lm-card-act danger" aria-label={`Excluir pedido ${o.number}`} title="Excluir" onClick={() => remove(o.id)}><Trash2 size={17} /></button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+          {!ordersLoaded && shownOrders.length === 0 && [0, 1, 2].map((item) => (
+            <div key={`skeleton-${item}`} className="lm-skeleton" style={{ height: 132 }} aria-hidden="true" />
+          ))}
+          {ordersLoaded && shownOrders.length === 0 && (
+            <div className="lm-cards-empty">Nenhum pedido encontrado com esses filtros.</div>
+          )}
+        </div>
+      )}
+
+      {!isTrocas && !isMobile && (
       <div className="lm-table-wrap overflow-x-auto">
         <table className="w-full text-sm table-mono">
           <thead className="bg-neutral-100 text-[11px]">

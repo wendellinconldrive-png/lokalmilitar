@@ -5,6 +5,7 @@ import { Plus, Edit, Trash2, Search } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import FilterMenu from "@/components/FilterMenu";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
 
 export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults = {}, filter, testid, footer, rowActions, prepareEdit, headerContent, onSaved, sortRows }) => {
@@ -15,6 +16,7 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const { run: withSubmitLock, isPending } = useSubmitLock();
+  const isMobile = useIsMobile();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -107,6 +109,51 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
           </span>
         )}
       </div>
+      {isMobile ? (
+        <div className="lm-cards" data-testid={`${testid}-cards`}>
+          {shown.map((r) => {
+            const values = columns.map((c) => ({ column: c, value: c.render ? c.render(r) : r[c.key] }));
+            const [titleEntry, ...fieldEntries] = values;
+            const renderValue = (value) => (value === "" || value === null || value === undefined
+              ? <span className="text-neutral-400">—</span> : value);
+            return (
+              <article key={r.id} className="lm-record-card" data-testid={`${testid}-row`}>
+                <div className="lm-record-title">{renderValue(titleEntry?.value)}</div>
+                {fieldEntries.length > 0 && (
+                  <dl className="lm-record-fields">
+                    {fieldEntries.map(({ column, value }) => (
+                      <div key={column.label} className="lm-record-field">
+                        <dt>{column.label}</dt>
+                        <dd className={column.numeric ? "lm-num" : ""}>{renderValue(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                <div className="lm-record-foot">
+                  <span className="lm-record-meta">{titleEntry?.column.label}</span>
+                  <div className="lm-record-actions">
+                    <button className="lm-card-act" aria-label="Editar registro" title="Editar" onClick={() => setEditing(prepareEdit ? prepareEdit(r) : { ...r })} data-testid={`${testid}-edit-${r.id}`}><Edit size={17} /></button>
+                    {rowActions?.(r, load)}
+                    <button className="lm-card-act danger" aria-label="Excluir registro" title="Excluir" onClick={() => remove(r)} data-testid={`${testid}-delete-${r.id}`}><Trash2 size={17} /></button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+          {loading && rows.length === 0 && [0, 1, 2, 3].map((item) => (
+            <div key={`skeleton-${item}`} className="lm-skeleton" style={{ height: 96 }} aria-hidden="true" />
+          ))}
+          {!loading && loadError && (
+            <div className="lm-cards-empty">
+              <p className="text-red-700 mb-3" role="alert">{loadError}</p>
+              <button type="button" className="lm-btn lm-btn-dark" onClick={load} data-testid={`${testid}-retry`}>Tentar novamente</button>
+            </div>
+          )}
+          {!loading && !loadError && shown.length === 0 && (
+            <div className="lm-cards-empty">{search ? "Nenhum registro encontrado para esta busca." : "Nenhum registro."}</div>
+          )}
+        </div>
+      ) : (
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
           <thead>
@@ -138,6 +185,7 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
           </tbody>
         </table>
       </div>
+      )}
       {footer && footer(shown)}
 
       <Sheet open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
