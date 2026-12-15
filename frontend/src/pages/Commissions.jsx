@@ -259,7 +259,7 @@ export default function Commissions() {
         <div className="flex gap-2 flex-wrap">
           <button className="lm-btn lm-btn-olive" onClick={openNewVendor} data-testid="vendor-new"><UserPlus size={15} />Cadastrar funcionário</button>
           <button className="lm-btn lm-btn-outline" onClick={exportExcel} data-testid="com-excel"><FileSpreadsheet size={15} />Excel</button>
-          <button className="lm-btn lm-btn-dark" onClick={printReport} data-testid="com-print"><Printer size={15} />Imprimir relatório de comissão</button>
+          <button className="lm-btn lm-btn-outline" onClick={printReport} data-testid="com-print"><Printer size={15} />Imprimir relatório de comissão</button>
           {user?.role === "admin" && (
             <button className="lm-btn lm-btn-gold" disabled={!pending.length || isPending("mark-paid")} onClick={pay} data-testid="com-pay">
               <CircleCheck size={15} />{isPending("mark-paid") ? "Salvando..." : "Marcar como pago"}
@@ -287,6 +287,8 @@ export default function Commissions() {
           description="Refine por funcionário, período e situação."
           triggerTestId="com-filter-menu-toggle"
           contentTestId="com-filters"
+          activeCount={(vendor !== "ALL" ? 1 : 0) + (paidF !== "all" ? 1 : 0)}
+          onClear={() => { setVendor("ALL"); setPaidF("all"); }}
         >
           <label className="block text-xs">
             Funcionário
@@ -321,13 +323,13 @@ export default function Commissions() {
 
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
-          <thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Status</th><th>Itens</th><th>Comissão</th><th>Situação</th></tr></thead>
+          <thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Status</th><th className="lm-num">Itens</th><th className="lm-num">Comissão</th><th>Situação</th></tr></thead>
           <tbody>
             {shown.map((r) => (
               <tr key={r.id}>
                 <td className="font-head font-bold">#{r.order_number}</td><td>{formatDateShort(r.created_at)}</td><td>{r.vendor_name}</td>
-                <td>{orderById[r.order_id]?.customer_name}</td><td>{orderById[r.order_id]?.status}</td><td>{r.items_count}</td>
-                <td className="font-semibold">{formatBRL(r.amount)}</td>
+                <td>{orderById[r.order_id]?.customer_name}</td><td>{orderById[r.order_id]?.status}</td><td className="lm-num">{r.items_count}</td>
+                <td className="lm-num font-semibold">{formatBRL(r.amount)}</td>
                 <td><span className={`badge ${r.paid ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>{r.paid ? "Paga" : "Pendente"}</span></td>
               </tr>
             ))}

@@ -1,7 +1,7 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2 } from "lucide-react";
+import { Plus, Edit, Trash2, Search } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import FilterMenu from "@/components/FilterMenu";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -78,39 +78,48 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
           <Plus size={14} /> Novo
         </button>
       </header>
-      <div className="mb-3">
-        <FilterMenu
-          title={`Filtros · ${title}`}
-          description="Busque e refine os registros desta tela."
-          triggerTestId={`${testid}-filter-menu-toggle`}
-          contentTestId={`${testid}-filters`}
-        >
-          <label className="block text-xs">
-            Buscar
-            <input
-              placeholder="Buscar..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="lm-input mt-1 w-full"
-              data-testid={`${testid}-search`}
-            />
-          </label>
-          {resolvedHeaderContent}
-        </FilterMenu>
+      <div className="lm-toolbar">
+        <div className="lm-search relative">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+          <input
+            type="search"
+            placeholder={`Buscar em ${title.toLowerCase()}...`}
+            aria-label={`Buscar em ${title}`}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="lm-input lm-search-input w-full"
+            data-testid={`${testid}-search`}
+          />
+        </div>
+        {resolvedHeaderContent && (
+          <FilterMenu
+            title={`Filtros · ${title}`}
+            description="Refine os registros desta tela. A busca fica na barra acima."
+            triggerTestId={`${testid}-filter-menu-toggle`}
+            contentTestId={`${testid}-filters`}
+          >
+            {resolvedHeaderContent}
+          </FilterMenu>
+        )}
+        {!loading && !loadError && (
+          <span className="text-xs text-neutral-500" aria-live="polite">
+            {shown.length} de {rows.length} registro{rows.length === 1 ? "" : "s"}
+          </span>
+        )}
       </div>
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
           <thead>
-            <tr>{columns.map((c) => <th key={c.label} className="text-left p-2">{c.label}</th>)}<th className="p-2">AÇÕES</th></tr>
+            <tr>{columns.map((c) => <th key={c.label} className="text-left p-2">{c.label}</th>)}<th className="p-2 lm-actions-cell">Ações</th></tr>
           </thead>
           <tbody>
             {shown.map((r) => (
               <tr key={r.id} className="border-t hover:bg-neutral-50" data-testid={`${testid}-row`}>
-                {columns.map((c) => <td key={c.label} className="p-2">{c.render ? c.render(r) : r[c.key]}</td>)}
-                <td className="p-2 whitespace-nowrap">
-                  <button className="p-2 -m-1 hover:bg-neutral-200" aria-label="Editar registro" title="Editar" onClick={() => setEditing(prepareEdit ? prepareEdit(r) : { ...r })} data-testid={`${testid}-edit-${r.id}`}><Edit size={15} /></button>
+                {columns.map((c) => { const value = c.render ? c.render(r) : r[c.key]; return <td key={c.label} className={`p-2 ${c.numeric ? "lm-num" : ""}`}>{value === "" || value === null || value === undefined ? <span className="text-neutral-400">—</span> : value}</td>; })}
+                <td className="p-2 lm-actions-cell">
+                  <button className="lm-icon-btn" aria-label="Editar registro" title="Editar" onClick={() => setEditing(prepareEdit ? prepareEdit(r) : { ...r })} data-testid={`${testid}-edit-${r.id}`}><Edit size={15} /></button>
                   {rowActions?.(r, load)}
-                  <button className="p-2 -m-1 hover:bg-red-100 text-red-700" aria-label="Excluir registro" title="Excluir" onClick={() => remove(r)} data-testid={`${testid}-delete-${r.id}`}><Trash2 size={15} /></button>
+                  <button className="lm-icon-btn danger" aria-label="Excluir registro" title="Excluir" onClick={() => remove(r)} data-testid={`${testid}-delete-${r.id}`}><Trash2 size={15} /></button>
                 </td>
               </tr>
             ))}
@@ -200,9 +209,10 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
                   )}
                 </label>
               ))}
+              <p className="md:col-span-2 text-xs text-neutral-500">Campos com * são obrigatórios.</p>
               <div className="md:col-span-2 flex gap-2 pt-3">
                 <button className="lokal-btn-primary" onClick={save} disabled={isPending("save")} data-testid={`${testid}-save`}>
-                  {isPending("save") ? "SALVANDO..." : "SALVAR"}
+                  {isPending("save") ? "Salvando..." : "Salvar"}
                 </button>
                 <button className="px-4 py-2 border rounded-sm" onClick={() => setEditing(null)}>Cancelar</button>
               </div>

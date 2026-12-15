@@ -567,7 +567,7 @@ export default function Dashboard() {
             {showArchivedEvents ? "Ver anotações ativas" : `Ver anotações arquivadas (${events.filter((event) => event.archived).length})`}
           </button>
           <button className="lm-btn lm-btn-olive" onClick={() => setEventDialogOpen(true)} data-testid="register-dashboard-event">
-            <CalendarPlus size={16} />REGISTRAR EVENTO
+            <CalendarPlus size={16} />Registrar evento
           </button>
         </div>
         {eventsLoading ? <p className="text-sm text-neutral-500">Carregando eventos...</p> : visibleEvents.length ? (
@@ -635,16 +635,16 @@ export default function Dashboard() {
     <div className="space-y-4" style={{ color: colors.card_text }} data-testid="dashboard-page">
       <div className="lm-page-head flex items-end justify-between gap-3 flex-wrap">
         <div><h1 style={{ color: "var(--title-color)" }}>Dashboard</h1><p>Visão geral da operação · {new Date().toLocaleDateString("pt-BR")}</p></div>
-        <button className="lm-btn lm-btn-dark" onClick={openMonthlyExpenses} data-testid="view-monthly-expenses">
-          <Printer size={16} />GASTOS DO MÊS
+        <button className="lm-btn lm-btn-outline" onClick={openMonthlyExpenses} data-testid="view-monthly-expenses">
+          <Printer size={16} />Gastos do mês
         </button>
         {isAdmin && (
           <div className="flex flex-wrap gap-2">
-            <button className="lm-btn lm-btn-dark" onClick={openClosureHistory} disabled={loadingClosureHistory} data-testid="view-day-closures">
-              <CalendarDays size={16} />{loadingClosureHistory ? "CARREGANDO..." : "DIAS ANTERIORES"}
+            <button className="lm-btn lm-btn-outline" onClick={openClosureHistory} disabled={loadingClosureHistory} data-testid="view-day-closures">
+              <CalendarDays size={16} />{loadingClosureHistory ? "Carregando..." : "Dias anteriores"}
             </button>
             <button className="lm-btn lm-btn-olive" onClick={openCloseDayDialog} disabled={closingDay} data-testid="close-day">
-              <ClipboardCheck size={16} />{closingDay ? "FINALIZANDO..." : "FINALIZAR DIA"}
+              <ClipboardCheck size={16} />{closingDay ? "Finalizando..." : "Finalizar dia"}
             </button>
           </div>
         )}
@@ -670,6 +670,8 @@ export default function Dashboard() {
                 description="Escolha o mês e o veículo do relatório."
                 triggerTestId="monthly-expenses-filter-menu-toggle"
                 contentTestId="monthly-expenses-filters"
+                activeCount={expenseReportVehicleId ? 1 : 0}
+                onClear={() => setExpenseReportVehicleId("")}
               >
                 <label className="block text-sm">
                   Mês
@@ -686,7 +688,7 @@ export default function Dashboard() {
                 </label>
               </FilterMenu>
               <button className="lm-btn lm-btn-dark" onClick={loadMonthlyExpenses} disabled={monthlyExpensesLoading} data-testid="refresh-monthly-expenses">
-                {monthlyExpensesLoading ? "CARREGANDO..." : "ATUALIZAR"}
+                {monthlyExpensesLoading ? "Carregando..." : "Atualizar"}
               </button>
               <button
                 className="lm-btn lm-btn-olive"
@@ -694,7 +696,7 @@ export default function Dashboard() {
                 disabled={monthlyExpensesLoading || Boolean(monthlyExpensesError) || !isValidExpenseMonth(expenseReportMonth)}
                 data-testid="print-monthly-expenses"
               >
-                <Printer size={16} />GERAR PDF
+                <Printer size={16} />Gerar PDF
               </button>
             </div>
             {expenseReportVehicleId && <p className="text-xs text-neutral-500">Os insumos sem veículo vinculado também são incluídos no filtro por veículo.</p>}
@@ -737,7 +739,7 @@ export default function Dashboard() {
               </>
             )}
             <div className="flex justify-end">
-              <button className="lm-btn lm-btn-dark" onClick={() => setMonthlyExpensesOpen(false)}>FECHAR</button>
+              <button className="lm-btn lm-btn-dark" onClick={() => setMonthlyExpensesOpen(false)}>Fechar</button>
             </div>
           </div>
         </DialogContent>

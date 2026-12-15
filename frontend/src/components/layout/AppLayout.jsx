@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useRef, useState } from "react";
-import { Outlet, NavLink, Navigate, useNavigate } from "react-router-dom";
+import { Outlet, NavLink, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import BrandMark from "@/components/BrandMark";
 import PageLoading from "@/components/PageLoading";
@@ -13,28 +13,40 @@ import {
   Wrench, Fuel, DollarSign, Settings, LogOut, Menu, X, Car, Bell, BellRing, Check, Palette
 } from "lucide-react";
 
-const items = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/produtos", label: "Produtos", icon: Package },
-  { to: "/estoque", label: "Estoque", icon: Boxes },
-  { to: "/pedidos", label: "Pedidos & PDV", icon: ShoppingCart },
-  { to: "/trocas", label: "Trocas/Devoluções", icon: Repeat },
-  { to: "/clientes", label: "Clientes", icon: Users },
-  { to: "/categorias", label: "Categorias", icon: Tag },
-  { to: "/fornecedores", label: "Fornecedores", icon: Truck },
-  { to: "/veiculos", label: "Veículos", icon: Car },
-  { to: "/comissoes", label: "Comissões", icon: DollarSign },
-  { to: "/gastos-pagamentos", label: "Gastos & Pagamentos", icon: DollarSign, adminOnly: true },
-  { to: "/agente-design", label: "Agente de Design", icon: Palette, adminOnly: true },
-  { to: "/insumos", label: "Insumos", icon: Package },
-  { to: "/viagens", label: "Viagens & Rotas", icon: Fuel },
-  { to: "/manutencao", label: "Manutenção Veículo", icon: Wrench },
-  { to: "/configuracoes", label: "Configurações", icon: Settings },
+const navGroups = [
+  { label: "Operação", items: [
+    { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+    { to: "/pedidos", label: "Pedidos & PDV", icon: ShoppingCart },
+    { to: "/trocas", label: "Trocas e devoluções", icon: Repeat },
+    { to: "/estoque", label: "Estoque", icon: Boxes },
+  ]},
+  { label: "Comercial", items: [
+    { to: "/produtos", label: "Produtos", icon: Package },
+    { to: "/categorias", label: "Categorias", icon: Tag },
+    { to: "/clientes", label: "Clientes", icon: Users },
+    { to: "/fornecedores", label: "Fornecedores", icon: Truck },
+  ]},
+  { label: "Financeiro", items: [
+    { to: "/comissoes", label: "Comissões", icon: DollarSign },
+    { to: "/gastos-pagamentos", label: "Gastos e pagamentos", icon: DollarSign, adminOnly: true },
+    { to: "/insumos", label: "Insumos", icon: Package },
+  ]},
+  { label: "Logística", items: [
+    { to: "/veiculos", label: "Veículos", icon: Car },
+    { to: "/viagens", label: "Viagens e rotas", icon: Fuel },
+    { to: "/manutencao", label: "Manutenção de veículo", icon: Wrench },
+  ]},
+  { label: "Gestão", items: [
+    { to: "/agente-design", label: "Agente de design", icon: Palette, adminOnly: true },
+    { to: "/configuracoes", label: "Configurações", icon: Settings },
+  ]},
 ];
+const items = navGroups.flatMap((group) => group.items);
 
 export default function AppLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const [pushPromptOpen, setPushPromptOpen] = useState(false);
   const [pushConfigured, setPushConfigured] = useState(false);
@@ -73,6 +85,14 @@ export default function AppLayout() {
       });
     return () => { cancelled = true; };
   }, [user?.id]);
+
+  useEffect(() => { window.scrollTo(0, 0); setOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!open) return undefined;
+    const previous = document.body.style.overflow;
+    if (window.innerWidth < 768) document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [open ]);
 
   const archivePendingItem = async (item) => {
     if (!window.confirm(`Confirmar que "${item.title}" foi realizado e arquivar esta pendência?${item.type === "anotacao" ? " Ela também será arquivada no quadro de avisos." : ""}`)) return;
@@ -333,7 +353,7 @@ export default function AppLayout() {
               disabled={pushActivating || !pushConfigured || (isIosDevice() && !isInstalledApp())}
               data-testid="activate-mobile-push"
             >
-              {pushActivating ? "ATIVANDO..." : Notification.permission === "denied" ? "IR PARA CONFIGURAÇÕES" : "ATIVAR NOTIFICAÇÕES"}
+              {pushActivating ? "Ativando..." : Notification.permission === "denied" ? "Ir para configurações" : "Ativar notificações"}
             </button>
           </DialogFooter>
         </DialogContent>
@@ -343,7 +363,10 @@ export default function AppLayout() {
         <button onClick={()=>setOpen(!open)} aria-label={open ? "Fechar menu" : "Abrir menu"} aria-expanded={open} data-testid="mobile-menu-toggle">
           {open ? <X size={20}/> : <Menu size={20}/>}
         </button>
-        <div className="lokal-stencil text-sm">LOKAL MILITAR</div>
+        <div className="min-w-0 text-center">
+          <div className="lokal-stencil text-sm leading-tight">LOKAL MILITAR</div>
+          <div className="truncate text-[11px] leading-tight text-neutral-400">{items.find((it) => it.end ? location.pathname === it.to : location.pathname.startsWith(it.to))?.label || ""}</div>
+        </div>
         {user?.role === "admin" && (
           <button onClick={enableCloseNotifications} aria-label="Ativar notificações do fechamento">
             <Bell size={18}/>
@@ -352,33 +375,42 @@ export default function AppLayout() {
         <button onClick={logout} aria-label="Sair"><LogOut size={18}/></button>
       </div>
 
-      <aside className={`lokal-sidebar no-print ${open ? "block" : "hidden"} md:block fixed md:static z-30 top-12 md:top-0 left-0 w-64 md:min-h-screen`}>
+      <aside className={`lokal-sidebar no-print ${open ? "block" : "hidden"} md:block fixed md:static z-30 top-12 bottom-0 md:top-0 left-0 w-full sm:w-80 md:w-64 overflow-y-auto md:overflow-visible md:min-h-screen`}>
         <div className="hidden md:flex h-[92px] items-start justify-center px-4 pt-6 border-b border-neutral-800" data-testid="sidebar-logo">
           <BrandMark align="center" compact />
         </div>
-        <nav className="py-2">
-          {items.filter((it) => !it.adminOnly || user?.role === "admin").map((it) => (
-            <NavLink key={it.to} to={it.to} end={it.end}
-              onClick={()=>setOpen(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-4 py-2.5 text-[13px] font-medium ${isActive ? "active" : "text-neutral-300"}`
-              }
-              data-testid={`nav-${it.to.replace("/", "") || "dashboard"}`}>
-              <it.icon size={16} />
-              <span>{it.label}</span>
-            </NavLink>
-          ))}
+        <nav className="pb-2" aria-label="Menu principal">
+          {navGroups.map((group) => {
+            const visible = group.items.filter((it) => !it.adminOnly || user?.role === "admin");
+            if (!visible.length) return null;
+            return (
+              <div key={group.label}>
+                <div className="lm-nav-group">{group.label}</div>
+                {visible.map((it) => (
+                  <NavLink key={it.to} to={it.to} end={it.end}
+                    onClick={()=>setOpen(false)}
+                    className={({ isActive }) =>
+                      `flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm ${isActive ? "active" : "text-neutral-300"}`
+                    }
+                    data-testid={`nav-${it.to.replace("/", "") || "dashboard"}`}>
+                    <it.icon size={17} className="shrink-0" />
+                    <span>{it.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+            );
+          })}
         </nav>
         <div className="px-4 py-4 border-t border-neutral-800 mt-4">
           <div className="text-[11px] font-mono text-neutral-400">{user?.name}</div>
           <div className="text-[10px] text-neutral-600 uppercase">{user?.role}</div>
           {user?.role === "admin" && (
             <button onClick={enableCloseNotifications} className="mt-3 text-xs font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="enable-close-notifications">
-              <Bell size={12}/> ATIVAR AVISO 18H50
+              <Bell size={12}/> Ativar aviso das 18h50
             </button>
           )}
           <button onClick={logout} className="mt-3 text-xs font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="btn-logout">
-            <LogOut size={12}/> SAIR
+            <LogOut size={12}/> Sair
           </button>
         </div>
       </aside>

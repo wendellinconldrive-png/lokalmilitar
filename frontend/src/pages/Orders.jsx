@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, Menu, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, Search, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -163,6 +163,21 @@ export default function Orders({ mode }) {
     navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: null });
   }, [location.hash, location.pathname, location.search, navigate, newOrderShortcut, openNew]);
   const today = localDateValue();
+  const activeOrderFilterCount = [filterDateFrom, filterDateTo, filterOrderNumber, filterWhatsapp].filter(Boolean).length
+    + (orderFilterMode !== "all" ? 1 : 0);
+  const clearOrderFilters = () => {
+    setFilterDateFrom(""); setFilterDateTo(""); setFilterOrderNumber(""); setFilterWhatsapp("");
+    setOrderFilterMode("all");
+  };
+  const applyPeriodShortcut = (days) => {
+    const end = new Date();
+    const start = new Date();
+    if (days === "month") start.setDate(1);
+    else start.setDate(start.getDate() - (days - 1));
+    setFilterDateFrom(localDateValue(start));
+    setFilterDateTo(localDateValue(end));
+    setOrderFilterMode("all");
+  };
   const shownOrders = useMemo(() => orders.filter((order) => {
     if (isTrocas && !["TROCA", "DEVOLUCAO"].includes(order.type)) return false;
     const createdDate = orderDateValue(order);
@@ -744,10 +759,10 @@ export default function Orders({ mode }) {
       <header className="lm-page-head flex items-end justify-between flex-wrap gap-2">
         <div><h1>{isTrocas ? "Trocas e Devoluções" : "Pedidos & PDV"}</h1><p>{isTrocas ? "Trocas vinculadas a pedidos ou avulsas" : "Anotados não alteram o estoque; Separados comprometem as quantidades em estoque"}</p></div>
         <div className="flex gap-2">
-          <button className="lm-btn lm-btn-dark" onClick={()=>setReportOpen(true)} data-testid="btn-report">
+          <button className="lm-btn lm-btn-outline" onClick={()=>setReportOpen(true)} data-testid="btn-report">
             <FileText size={14}/>Relatórios de Saídas
           </button>
-          <button className="lm-btn lm-btn-olive" onClick={openNew} data-testid="btn-new-order"><Plus size={14}/>{isTrocas ? "NOVA TROCA/DEVOLUÇÃO" : "NOVO PEDIDO"}</button>
+          <button className="lm-btn lm-btn-olive" onClick={openNew} data-testid="btn-new-order"><Plus size={14}/>{isTrocas ? "Nova troca/devolução" : "Novo pedido"}</button>
         </div>
       </header>
 
@@ -821,15 +836,26 @@ export default function Orders({ mode }) {
             </DialogContent>
           </Dialog>
 
-          <div className="mb-3 flex justify-end">
+          <div className="lm-toolbar">
+            <div className="lm-search relative">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+              <input type="search" className="lm-input lm-search-input w-full" placeholder="Buscar cliente..." aria-label="Buscar cliente" value={filterCustomer} onChange={(event) => setFilterCustomer(event.target.value)} data-testid="order-filter-customer" />
+            </div>
+            <select className="lm-input w-auto" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)} aria-label="Status dos pedidos" data-testid="order-filter-status">
+              <option value="">Todos os status</option>
+              <option value="not_completed">Não entregues ou retirados</option>
+              {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
             <button
               type="button"
               className="lm-btn lm-btn-outline"
               onClick={() => setFiltersDialogOpen(true)}
               data-testid="open-order-tools"
             >
-              <Menu size={14} /> Filtros e ações em lote
+              <SlidersHorizontal size={14} /> Filtros e ações em lote
+              {activeOrderFilterCount > 0 && <span className="lm-filter-badge" data-testid="open-order-tools-count">{activeOrderFilterCount}</span>}
             </button>
+            {ordersLoaded && <span className="text-xs text-neutral-500" aria-live="polite">{shownOrders.length} pedido{shownOrders.length === 1 ? "" : "s"}</span>}
           </div>
 
           <Dialog open={filtersDialogOpen} onOpenChange={setFiltersDialogOpen}>
@@ -838,6 +864,15 @@ export default function Orders({ mode }) {
             <DialogTitle className="font-head">Filtros e ações em lote</DialogTitle>
           </DialogHeader>
           <section className="lm-card p-3 space-y-3" aria-label="Filtros de pedidos" data-testid="order-filters">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Atalhos de período">
+          <span className="text-xs font-semibold text-neutral-600">Período:</span>
+          <button type="button" className={`lm-chip-btn ${filterDateFrom === today && filterDateTo === today ? "on" : ""}`} onClick={() => applyPeriodShortcut(1)} data-testid="order-period-today">Hoje</button>
+          <button type="button" className="lm-chip-btn" onClick={() => applyPeriodShortcut(7)} data-testid="order-period-7d">Últimos 7 dias</button>
+          <button type="button" className="lm-chip-btn" onClick={() => applyPeriodShortcut("month")} data-testid="order-period-month">Este mês</button>
+          {(filterDateFrom || filterDateTo) && (
+            <button type="button" className="text-xs underline" onClick={() => { setFilterDateFrom(""); setFilterDateTo(""); }}>Limpar período</button>
+          )}
+        </div>
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           <label className="text-xs">Visualização
             <select className="input mt-1" value={orderFilterMode} onChange={(event) => setOrderFilterMode(event.target.value)} data-testid="order-filter-mode">
@@ -851,18 +886,8 @@ export default function Orders({ mode }) {
           <label className="text-xs">Data final
             <input type="date" className="input mt-1" value={filterDateTo} onChange={(event) => setFilterDateTo(event.target.value)} data-testid="order-filter-date-to" />
           </label>
-          <label className="text-xs">Cliente
-            <input className="input mt-1" placeholder="Buscar cliente" value={filterCustomer} onChange={(event) => setFilterCustomer(event.target.value)} data-testid="order-filter-customer" />
-          </label>
           <label className="text-xs">Número do pedido
             <input type="search" inputMode="numeric" className="input mt-1" placeholder="Ex.: 123" value={filterOrderNumber} onChange={(event) => setFilterOrderNumber(event.target.value.replace(/\D/g, ""))} data-testid="order-filter-number" />
-          </label>
-          <label className="text-xs">Status
-            <select className="input mt-1" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)} data-testid="order-filter-status">
-              <option value="">Todos os status</option>
-              <option value="not_completed">Não entregues ou retirados</option>
-              {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
-            </select>
           </label>
           <label className="text-xs">WhatsApp
             <select className="input mt-1" value={filterWhatsapp} onChange={(event) => setFilterWhatsapp(event.target.value)} data-testid="order-filter-whatsapp">
@@ -930,6 +955,10 @@ export default function Orders({ mode }) {
           </button>
         )}
           </section>
+          <div className="flex items-center justify-between gap-2 border-t pt-3">
+            <button type="button" className="lm-btn lm-btn-outline" onClick={clearOrderFilters} data-testid="clear-order-filters">Limpar filtros</button>
+            <button type="button" className="lm-btn lm-btn-olive" onClick={() => setFiltersDialogOpen(false)} data-testid="apply-order-filters">Aplicar{activeOrderFilterCount > 0 ? ` (${activeOrderFilterCount})` : ""}</button>
+          </div>
         </DialogContent>
           </Dialog>
         </>
@@ -951,7 +980,7 @@ export default function Orders({ mode }) {
                 ))}
                 data-testid="select-all-visible-orders"
               /></th>}
-              <th>#</th><th>Data</th><th>Tipo</th><th>Cliente</th><th>Vendedor</th><th>Itens</th><th>Total</th><th>Pgto</th><th>Status</th><th>WhatsApp</th><th>Ações</th>
+              <th>#</th><th>Data</th><th>Tipo</th><th>Cliente</th><th>Vendedor</th><th className="lm-num">Itens</th><th className="lm-num">Total</th><th>Pgto</th><th>Status</th><th>WhatsApp</th><th className="lm-actions-cell">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -992,10 +1021,10 @@ export default function Orders({ mode }) {
                 </td>
                 <td>{formatDateShort(o.created_at)}</td>
                 <td>{o.type}</td>
-                <td>{o.customer_name}</td>
-                <td>{o.vendor_name}</td>
-                <td className="text-center">{(o.items||[]).length}</td>
-                <td>{formatBRL(o.total||0)}</td>
+                <td>{o.customer_name || <span className="text-neutral-400">—</span>}</td>
+                <td>{o.vendor_name || <span className="text-neutral-400">—</span>}</td>
+                <td className="lm-num">{(o.items||[]).length}</td>
+                <td className="lm-num">{formatBRL(o.total||0)}</td>
                 <td>{o.payment}</td>
                 <td>
                   {canChangeOrderStatus ? (
@@ -1041,14 +1070,14 @@ export default function Orders({ mode }) {
                     </button>
                   )}
                 </td>
-                <td className="flex gap-1 py-2 flex-wrap">
-                  <button className="p-1 hover:bg-neutral-200" onClick={()=>openEdit(o)} data-testid={`edit-order-${o.number}`}><Edit size={13}/></button>
+                <td className="lm-actions-cell"><div className="flex gap-0.5 flex-nowrap">
+                  <button className="lm-icon-btn" aria-label={`Editar pedido ${o.number}`} title="Editar" onClick={()=>openEdit(o)} data-testid={`edit-order-${o.number}`}><Edit size={15}/></button>
                   {!["Entregue", "Retirado"].includes(o.status) && (
-                    <button className="p-1 hover:bg-green-100 text-green-800" onClick={()=>startFulfillment(o)} title="Registrar entrega ou retirada" data-testid={`fulfill-order-${o.number}`}><Truck size={13}/></button>
+                    <button className="lm-icon-btn" aria-label={`Registrar entrega ou retirada do pedido ${o.number}`} onClick={()=>startFulfillment(o)} title="Registrar entrega ou retirada" data-testid={`fulfill-order-${o.number}`}><Truck size={15}/></button>
                   )}
-                  <button className="p-1 hover:bg-neutral-200" onClick={()=>doPrint(o,"a4")} disabled={Boolean(loadingPrintOrderId)} data-testid={`print-a4-${o.number}`}><Printer size={13}/></button>
-                  <button className="p-1 hover:bg-red-100 text-red-700" onClick={()=>remove(o.id)}><Trash2 size={13}/></button>
-                </td>
+                  <button className="lm-icon-btn" aria-label={`Imprimir pedido ${o.number}`} title="Imprimir" onClick={()=>doPrint(o,"a4")} disabled={Boolean(loadingPrintOrderId)} data-testid={`print-a4-${o.number}`}><Printer size={15}/></button>
+                  <button className="lm-icon-btn danger" aria-label={`Excluir pedido ${o.number}`} title="Excluir" onClick={()=>remove(o.id)}><Trash2 size={15}/></button>
+                </div></td>
               </tr>
               {expandedOrderIds.includes(o.id) && (
                 <tr className="border-t bg-neutral-50" data-testid={`order-products-${o.number}`}>

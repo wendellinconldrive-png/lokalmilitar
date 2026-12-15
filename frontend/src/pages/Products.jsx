@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search } from "lucide-react";
-import FilterMenu from "@/components/FilterMenu";
+import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -161,12 +161,20 @@ export default function Products() {
   const [categoryFilter, setCategoryFilter] = useState("");
   const [sortBy, setSortBy] = useState("name");
   const [sortDirection, setSortDirection] = useState("asc");
+  const [loading, setLoading] = useState(true);
   const [params, setParams] = useSearchParams();
   const { run: withSubmitLock, isPending } = useSubmitLock();
 
   const load = async () => {
-    const [p, c, g] = await Promise.all([api.get("/products"), api.get("/categories"), api.get("/size_grids")]);
-    setProducts(p.data); setCategories(c.data); setGrids(g.data);
+    setLoading(true);
+    try {
+      const [p, c, g] = await Promise.all([api.get("/products"), api.get("/categories"), api.get("/size_grids")]);
+      setProducts(p.data); setCategories(c.data); setGrids(g.data);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível carregar os produtos");
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => { load(); }, []);
   useEffect(() => {
@@ -239,23 +247,24 @@ export default function Products() {
   return (
     <div data-testid="products-page">
       <div className="lm-page-head flex items-end justify-between gap-3 flex-wrap">
-        <div><h1>Produtos</h1><p>{products.length} produtos cadastrados · grade militar e vínculos de montagem/desmontagem</p></div>
+        <div><h1>Produtos</h1><p>{loading ? "Carregando produtos..." : `${products.length} produtos cadastrados`} · grade militar e vínculos de montagem/desmontagem</p></div>
         <button className="lm-btn lm-btn-olive" onClick={() => setEditing({ ...BLANK })} data-testid="btn-new-product"><Plus size={16} />Novo produto</button>
       </div>
-      <div className="mb-3">
+      <div className="lm-toolbar">
+        <div className="lm-search relative">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+          <input type="search" placeholder="Buscar por nome, SKU, categoria, cor..." aria-label="Buscar produtos" value={search} onChange={(e) => setSearch(e.target.value)} className="lm-input lm-search-input w-full" data-testid="search-products" />
+        </div>
         <FilterMenu
           title="Filtros de produtos"
-          description="Busque, filtre e organize os produtos."
+          description="Filtre e organize os produtos. A busca fica na barra acima."
           triggerTestId="products-filter-menu-toggle"
           contentTestId="products-filters"
+          activeCount={(categoryFilter ? 1 : 0) + (showMountable ? 1 : 0)}
+          onClear={() => { setCategoryFilter(""); if (showMountable) toggleMountableFilter(); }}
         >
-          <div className="relative">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input placeholder="Buscar por nome, SKU, categoria, cor..." value={search} onChange={(e) => setSearch(e.target.value)} className="lm-input lm-search-input w-full" data-testid="search-products" />
-          </div>
-          <label className="block text-xs">
-            Categoria
-            <select className="lm-input mt-1 w-full" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} data-testid="filter-products-category">
+          <FilterSection label="Categoria">
+            <select className="lm-input w-full" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} data-testid="filter-products-category" aria-label="Categoria">
               <option value="">Todas as categorias</option>
               {categories.filter((category) => !category.parent_id).map((category) => (
                 <React.Fragment key={category.id}>
@@ -266,44 +275,49 @@ export default function Products() {
                 </React.Fragment>
               ))}
             </select>
-          </label>
-          <label className="block text-xs">
-            Ordenar por
-            <select className="lm-input mt-1 w-full" value={sortBy} onChange={(event) => setSortBy(event.target.value)} data-testid="sort-products">
-              <option value="name">Nome</option>
-              <option value="sku">SKU</option>
-              <option value="category">Categoria</option>
-              <option value="stock">Estoque</option>
-              <option value="cost">Custo</option>
-              <option value="price">Preço</option>
-              <option value="commission">Comissão</option>
-              <option value="shelf">Prateleira</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="lm-btn lm-btn-outline w-full justify-center"
-            onClick={() => setSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
-            aria-label={sortDirection === "asc" ? "Ordem crescente" : "Ordem decrescente"}
-            data-testid="sort-products-direction"
-          >
-            {sortDirection === "asc" ? "A → Z" : "Z → A"}
-          </button>
-          <button
-            type="button"
-            className={`lm-btn w-full justify-center ${showMountable ? "lm-btn-olive" : "lm-btn-outline"}`}
-            onClick={toggleMountableFilter}
-            data-testid="filter-mountable-products"
-          >
-            {showMountable ? "Mostrar todos os produtos" : `Montagens disponíveis (${mountableProducts.length})`}
-          </button>
+          </FilterSection>
+          <FilterSection label="Ordenação">
+            <div className="flex gap-2">
+              <select className="lm-input flex-1" value={sortBy} onChange={(event) => setSortBy(event.target.value)} data-testid="sort-products" aria-label="Ordenar por">
+                <option value="name">Nome</option>
+                <option value="sku">SKU</option>
+                <option value="category">Categoria</option>
+                <option value="stock">Estoque</option>
+                <option value="cost">Custo</option>
+                <option value="price">Preço</option>
+                <option value="commission">Comissão</option>
+                <option value="shelf">Prateleira</option>
+              </select>
+              <button
+                type="button"
+                className="lm-btn lm-btn-outline shrink-0"
+                onClick={() => setSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
+                aria-label={sortDirection === "asc" ? "Ordem crescente" : "Ordem decrescente"}
+                data-testid="sort-products-direction"
+              >
+                {sortDirection === "asc" ? "A → Z" : "Z → A"}
+              </button>
+            </div>
+          </FilterSection>
+          <FilterSection label="Montagem">
+            <button
+              type="button"
+              className={`lm-chip-btn ${showMountable ? "on" : ""}`}
+              aria-pressed={showMountable}
+              onClick={toggleMountableFilter}
+              data-testid="filter-mountable-products"
+            >
+              Montagens disponíveis ({mountableProducts.length})
+            </button>
+          </FilterSection>
         </FilterMenu>
+        {!loading && <span className="text-xs text-neutral-500" aria-live="polite">{filtered.length} de {products.length} produto{products.length === 1 ? "" : "s"}</span>}
       </div>
 
       {showMountable && <p className="mb-3 text-sm text-neutral-600">Mostrando produtos que podem ser montados com o estoque atual dos componentes.</p>}
       <div className="lm-table-wrap overflow-x-auto">
         <table className="lm-table">
-          <thead><tr><th></th><th>Produto</th><th>Categoria</th><th>Estoque por tamanho</th><th>Total</th><th>Custo</th><th>Venda</th><th>Comissão</th><th>Prat.</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Produto</th><th>Categoria</th><th>Estoque por tamanho</th><th className="lm-num">Total</th><th className="lm-num">Custo</th><th className="lm-num">Venda</th><th className="lm-num">Comissão</th><th>Prat.</th><th className="lm-actions-cell">Ações</th></tr></thead>
           <tbody>
             {filtered.map((p) => {
               const parents = parentsOf(p.id);
@@ -323,23 +337,26 @@ export default function Products() {
                   </td>
                   <td>{catName(p.category_id)}</td>
                   <td><SizeChips sizes={p.sizes} /></td>
-                  <td className="font-head font-bold text-base">{(p.sizes || []).reduce((s, x) => s + Number(x.stock || 0), 0)}</td>
-                  <td className="whitespace-nowrap">{formatBRL(p.cost)}</td>
-                  <td className="whitespace-nowrap">{formatBRL(p.price)}</td>
-                  <td className="whitespace-nowrap">{formatBRL(p.commission ?? 1)}</td>
-                  <td>{p.shelf}</td>
-                  <td className="whitespace-nowrap">
+                  <td className="lm-num font-head font-bold text-base">{(p.sizes || []).reduce((s, x) => s + Number(x.stock || 0), 0)}</td>
+                  <td className="lm-num">{formatBRL(p.cost)}</td>
+                  <td className="lm-num">{formatBRL(p.price)}</td>
+                  <td className="lm-num">{formatBRL(p.commission ?? 1)}</td>
+                  <td>{p.shelf || <span className="text-neutral-400">—</span>}</td>
+                  <td className="lm-actions-cell">
                     {(p.linked_ids || []).length > 0 && <>
-                      <button className="p-1.5 hover:bg-[#E8E2D5] rounded" title="Desmontar" onClick={() => setDesmontar(p)} data-testid={`desmontar-${p.sku}`}><Scissors size={16} /></button>
-                      <button className="p-1.5 hover:bg-[#E8E2D5] rounded" title="Montar" onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={16} /></button>
+                      <button className="lm-icon-btn" title="Desmontar" aria-label={`Desmontar ${p.name}`} onClick={() => setDesmontar(p)} data-testid={`desmontar-${p.sku}`}><Scissors size={16} /></button>
+                      <button className="lm-icon-btn" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={16} /></button>
                     </>}
-                    <button className="p-1.5 hover:bg-[#E8E2D5] rounded" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={16} /></button>
-                    <button className="p-1.5 hover:bg-red-100 rounded" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={16} /></button>
+                    <button className="lm-icon-btn" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={16} /></button>
+                    <button className="lm-icon-btn danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={16} /></button>
                   </td>
                 </tr>
               );
             })}
-            {filtered.length === 0 && <tr><td colSpan={10} className="text-center text-neutral-500 py-8">{showMountable ? "Nenhum produto pode ser montado com o estoque atual." : "Nenhum produto cadastrado."}</td></tr>}
+            {loading && products.length === 0 && [0, 1, 2, 3].map((item) => (
+              <tr key={`skeleton-${item}`} aria-hidden="true"><td colSpan={10} className="p-2"><div className="lm-skeleton" style={{ height: 32 }} /></td></tr>
+            ))}
+            {!loading && filtered.length === 0 && <tr><td colSpan={10} className="text-center text-neutral-500 py-8">{showMountable ? "Nenhum produto pode ser montado com o estoque atual." : search || categoryFilter ? "Nenhum produto encontrado para esta busca/filtro." : "Nenhum produto cadastrado."}</td></tr>}
           </tbody>
         </table>
       </div>
