@@ -298,8 +298,7 @@ select option:checked, select option:focus, select option:hover {
 .lm-chip-btn.on { background: var(--olive); border-color: var(--olive); color: #fff; }
 .lm-num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lm-table td, .table-mono td { font-variant-numeric: tabular-nums; }
-.lm-actions-cell { position: sticky; right: 0; background: var(--cream); box-shadow: -8px 0 8px -8px rgba(0,0,0,.25); white-space: nowrap; }
-.lm-table thead .lm-actions-cell, .table-mono thead .lm-actions-cell { background: var(--card-header-background); }
+.lm-actions-cell { white-space: nowrap; }
 .lm-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 6px; color: var(--muted-text-color); }
 .lm-icon-btn:hover { background: var(--chip); color: var(--system-text-color); }
 .lm-icon-btn.danger:hover { background: #f8d7d7; color: #b42318; }
