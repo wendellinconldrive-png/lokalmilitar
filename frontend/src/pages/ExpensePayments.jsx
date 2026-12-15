@@ -116,7 +116,16 @@ export default function ExpensePayments() {
 
     setSaving(true);
     try {
-      const { data } = await api.post("/finance/payment-cycles/close");
+      const expenseIds = visibleRows
+        .filter((row) => !row.paid && row.payment_cycle_status !== "awaiting_payment" && row.source === "expense")
+        .map((row) => row.id);
+      const commissionIds = visibleRows
+        .filter((row) => !row.paid && row.payment_cycle_status !== "awaiting_payment" && row.source === "commission")
+        .map((row) => row.id);
+      const { data } = await api.post("/finance/payment-cycles/close", {
+        expense_ids: expenseIds,
+        commission_ids: commissionIds,
+      });
       setActivePaymentCycle(data);
       setSelectedIds([]);
       await load();
@@ -138,7 +147,7 @@ export default function ExpensePayments() {
       setActivePaymentCycle(null);
       setSelectedIds([]);
       await load();
-      toast.success("Ciclo fechado e saldo de pagamento zerado. Novos lançamentos começam no próximo ciclo.");
+      toast.success("Ciclo filtrado fechado. Os novos lançamentos fora deste fechamento permanecem pendentes.");
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível confirmar o pagamento");
     } finally {

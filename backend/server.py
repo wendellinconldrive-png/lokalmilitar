@@ -839,6 +839,10 @@ class PaymentStatusInput(BaseModel):
     commission_ids: List[str] = Field(default_factory=list, max_length=5000)
     paid: bool
 
+class PaymentCycleCloseInput(BaseModel):
+    expense_ids: List[str] = Field(default_factory=list, max_length=5000)
+    commission_ids: List[str] = Field(default_factory=list, max_length=5000)
+
 class OrderNumberSequenceUpdate(BaseModel):
     current_number: int = Field(ge=0)
 
@@ -1673,26 +1677,37 @@ async def get_active_payment_cycle(user: dict = Depends(require_admin)):
     return cycle
 
 @api.post("/finance/payment-cycles/close")
-async def close_pending_payment_cycle(user: dict = Depends(require_admin)):
+async def close_pending_payment_cycle(
+    payload: PaymentCycleCloseInput,
+    user: dict = Depends(require_admin),
+):
     active = await db.payment_cycles.find_one({"status": "awaiting_payment"})
     if active:
         raise HTTPException(409, "Já existe um fechamento aguardando confirmação de pagamento")
 
+    expense_filter = {
+        "paid": {"$ne": True},
+        "payment_cycle_id": {"$exists": False},
+    }
+    if payload.expense_ids:
+        expense_filter["id"] = {"$in": payload.expense_ids}
+    else:
+        expense_filter["$or"] = [
+            {"type": {"$ne": "VIAGEM"}},
+            {"order_id": {"$exists": False}},
+            {"order_id": None},
+            {"order_id": ""},
+        ]
+
     expenses = await db.expenses.find(
-        {
-            "paid": {"$ne": True},
-            "payment_cycle_id": {"$exists": False},
-            "$or": [
-                {"type": {"$ne": "VIAGEM"}},
-                {"order_id": {"$exists": False}},
-                {"order_id": None},
-                {"order_id": ""},
-            ],
-        },
+        expense_filter,
         {"_id": 0, "id": 1, "amount": 1, "fuel_cost": 1, "toll_cost": 1, "daily_allowance": 1},
     ).to_list(None)
+    commission_filter = {"paid": {"$ne": True}, "payment_cycle_id": {"$exists": False}}
+    if payload.commission_ids:
+        commission_filter["id"] = {"$in": payload.commission_ids}
     commissions = await db.commissions.find(
-        {"paid": {"$ne": True}, "payment_cycle_id": {"$exists": False}},
+        commission_filter,
         {"_id": 0, "id": 1, "amount": 1},
     ).to_list(None)
 
