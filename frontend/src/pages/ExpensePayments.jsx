@@ -39,16 +39,19 @@ export default function ExpensePayments() {
   const [printTypes, setPrintTypes] = useState(() => new Set(Object.keys(TYPE_LABELS)));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [activePaymentCycle, setActivePaymentCycle] = useState(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [paymentsResponse, suppliersResponse] = await Promise.all([
+      const [paymentsResponse, suppliersResponse, cycleResponse] = await Promise.all([
         api.get("/finance/payments"),
         api.get("/suppliers"),
+        api.get("/finance/payment-cycles/active"),
       ]);
       setRows(paymentsResponse.data);
       setSuppliers(suppliersResponse.data);
+      setActivePaymentCycle(cycleResponse.data || null);
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível carregar os gastos");
     } finally {
@@ -63,6 +66,7 @@ export default function ExpensePayments() {
     [suppliers],
   );
   const filteredRows = useMemo(() => rows.filter((row) => {
+    if (row.payment_cycle_status === "awaiting_payment") return false;
     const filter = categoryFilters[row.type] || { status: "all", month: "" };
     return (filter.status === "all" || (filter.status === "paid" ? row.paid : !row.paid))
       && (!filter.month || String(row.date || "").slice(0, 7) === filter.month);
@@ -100,6 +104,63 @@ export default function ExpensePayments() {
       ...current,
       [type]: { ...current[type], [key]: value },
     }));
+  };
+
+  const closePaymentCycle = async () => {
+    if (saving) return;
+    if (!totals.pending) {
+      toast.error("Não há saldo pendente para fechar");
+      return;
+    }
+    if (!window.confirm(`Fechar ${formatBRL(totals.pending)} para pagamento? Os lançamentos pendentes serão separados e entrarão em uma nova etapa aguardando confirmação.`)) return;
+
+    setSaving(true);
+    try {
+      const { data } = await api.post("/finance/payment-cycles/close");
+      setActivePaymentCycle(data);
+      setSelectedIds([]);
+      await load();
+      toast.success("Saldo separado para pagamento. Confirme quando o pagamento tiver sido realizado.");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível fechar o saldo para pagamento");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmPaymentCycle = async () => {
+    if (!activePaymentCycle || saving) return;
+    if (!window.confirm(`Confirmar o pagamento de ${formatBRL(activePaymentCycle.total)} e fechar este ciclo? Os cálculos pendentes serão zerados.`)) return;
+
+    setSaving(true);
+    try {
+      await api.post(`/finance/payment-cycles/${encodeURIComponent(activePaymentCycle.id)}/confirm`);
+      setActivePaymentCycle(null);
+      setSelectedIds([]);
+      await load();
+      toast.success("Ciclo fechado e saldo de pagamento zerado. Novos lançamentos começam no próximo ciclo.");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível confirmar o pagamento");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const cancelPaymentCycle = async () => {
+    if (!activePaymentCycle || saving) return;
+    if (!window.confirm("Cancelar este fechamento e devolver os lançamentos ao saldo pendente?")) return;
+
+    setSaving(true);
+    try {
+      await api.post(`/finance/payment-cycles/${encodeURIComponent(activePaymentCycle.id)}/cancel`);
+      setActivePaymentCycle(null);
+      await load();
+      toast.success("Fechamento cancelado. Os lançamentos voltaram ao saldo pendente.");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível cancelar o fechamento");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const updatePaymentStatus = async (paid) => {
@@ -341,6 +402,28 @@ export default function ExpensePayments() {
         ))}
       </section>
 
+      {activePaymentCycle && (
+        <section className="lokal-panel mb-3 border-l-4 border-amber-600 p-4" aria-label="Ciclo aguardando pagamento" data-testid="active-payment-cycle">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-mono uppercase text-amber-700">Aguardando confirmação de pagamento</div>
+              <div className="mt-1 font-head text-2xl font-bold">{formatBRL(activePaymentCycle.total)}</div>
+              <div className="text-xs text-neutral-500">
+                {activePaymentCycle.expenses_count + activePaymentCycle.commissions_count} lançamento(s) separados deste ciclo
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="lm-btn lm-btn-olive" onClick={confirmPaymentCycle} disabled={saving} data-testid="payments-confirm-cycle">
+                <CheckCircle size={14} />{saving ? "Fechando..." : "Confirmar pagamento e fechar ciclo"}
+              </button>
+              <button className="lm-btn lm-btn-outline" onClick={cancelPaymentCycle} disabled={saving} data-testid="payments-cancel-cycle">
+                <RotateCcw size={14} />Cancelar fechamento
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className="flex flex-wrap gap-2 mb-3" aria-label="Ações de pagamento">
         <button className="lm-btn lm-btn-olive" onClick={() => updatePaymentStatus(true)} disabled={!selectedRows.length || saving} data-testid="payments-mark-paid">
           <CheckCircle size={14} />{saving ? "Salvando..." : `Marcar pagos (${selectedRows.length})`}
@@ -348,6 +431,11 @@ export default function ExpensePayments() {
         <button className="lm-btn lm-btn-outline" onClick={() => updatePaymentStatus(false)} disabled={!selectedRows.length || saving} data-testid="payments-mark-pending">
           <RotateCcw size={14} />Marcar pendentes
         </button>
+        {!activePaymentCycle && (
+          <button className="lm-btn lm-btn-dark" onClick={closePaymentCycle} disabled={!totals.pending || saving} data-testid="payments-close-cycle">
+            <CheckCircle size={14} />Fechar para pagamento
+          </button>
+        )}
       </section>
 
       <div className="lm-table-wrap overflow-x-auto">

@@ -65,7 +65,7 @@ export default function Orders({ mode }) {
   const [filterCustomer, setFilterCustomer] = useState("");
   const [filterOrderNumber, setFilterOrderNumber] = useState("");
   const [filterStatus, setFilterStatus] = useState(isTrocas ? "" : "not_completed");
-  const [filterWhatsapp, setFilterWhatsapp] = useState(isTrocas ? "" : "not_shared");
+  const [filterWhatsapp, setFilterWhatsapp] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
   const [filtersDialogOpen, setFiltersDialogOpen] = useState(false);
   const [pendingStatusChange, setPendingStatusChange] = useState(null);

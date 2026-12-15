@@ -192,6 +192,8 @@ describe("getStockHistoryRows", () => {
         size: "42",
         kind: "ENTRADA",
         qty: 2,
+        previous_quantity: 2,
+        quantity_after: 4,
         reason: "Ajuste por conferência de estoque",
       },
       {
@@ -201,6 +203,8 @@ describe("getStockHistoryRows", () => {
         size: "M",
         kind: "SAIDA",
         qty: 1,
+        previous_quantity: 5,
+        quantity_after: 4,
         reason: "Ajuste por conferência de estoque",
       },
       {
@@ -212,7 +216,7 @@ describe("getStockHistoryRows", () => {
     ], []);
 
     expect(rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "reconciliation-entry", kind: "ENTRADA", historyKind: "BALANCO" }),
+      expect.objectContaining({ id: "reconciliation-entry", kind: "ENTRADA", historyKind: "BALANCO", previous_quantity: 2, quantity_after: 4 }),
       expect.objectContaining({ id: "reconciliation-exit", kind: "SAIDA", historyKind: "BALANCO" }),
       expect.objectContaining({ id: "manual-entry", kind: "ENTRADA", historyKind: "ENTRADA" }),
     ]));

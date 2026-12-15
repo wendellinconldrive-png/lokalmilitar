@@ -274,6 +274,11 @@ class TestStock:
             ("P", "ENTRADA", 2, "Ajuste por conferência de estoque"),
             ("M", "SAIDA", 2, "Ajuste por conferência de estoque"),
         }
+        movement_by_size = {movement["size"]: movement for movement in movements}
+        assert movement_by_size["P"]["previous_quantity"] == 2
+        assert movement_by_size["P"]["quantity_after"] == 4
+        assert movement_by_size["M"]["previous_quantity"] == 5
+        assert movement_by_size["M"]["quantity_after"] == 3
 
     def test_stock_reconciliation_rejects_duplicate_rows_without_changing_stock(self, admin):
         product = _prod(admin, "TEST_Conferencia duplicada", [{"size": "U", "stock": 3}])
@@ -1628,6 +1633,89 @@ def test_financial_payments_include_expenses_and_commissions_and_update_status(a
             database.expenses.delete_one({"id": expense_id})
             database.expenses.delete_one({"id": delivery_expense_id})
             database.commissions.delete_one({"id": commission_id})
+
+
+def test_financial_payment_cycle_separates_confirms_and_closes(admin):
+    expense_id = str(uuid.uuid4())
+    commission_id = str(uuid.uuid4())
+    cycle_id = None
+    try:
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            database.expenses.insert_one({
+                "id": expense_id,
+                "type": "INSUMO",
+                "description": "TEST_Ciclo pagamento",
+                "date": "2026-03-02",
+                "amount": 35,
+                "paid": False,
+            })
+            database.commissions.insert_one({
+                "id": commission_id,
+                "order_id": str(uuid.uuid4()),
+                "order_number": 888888,
+                "vendor_name": "TEST_Ciclo vendedor",
+                "amount": 15,
+                "paid": False,
+                "created_at": "2026-03-02T12:00:00+00:00",
+            })
+
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            pending_expenses = list(database.expenses.find({
+                "paid": {"$ne": True},
+                "payment_cycle_id": {"$exists": False},
+            }))
+            pending_commissions = list(database.commissions.find({
+                "paid": {"$ne": True},
+                "payment_cycle_id": {"$exists": False},
+            }))
+            expected_total = round(sum(
+                sum(float(expense.get(field) or 0) for field in ("amount", "fuel_cost", "toll_cost", "daily_allowance"))
+                for expense in pending_expenses
+                if expense.get("type") != "VIAGEM" or not expense.get("order_id")
+            ) + sum(float(commission.get("amount") or 0) for commission in pending_commissions), 2)
+
+        closed = admin.post(f"{BASE_URL}/api/finance/payment-cycles/close")
+        assert closed.status_code == 200, closed.text
+        cycle = closed.json()
+        cycle_id = cycle["id"]
+        assert cycle["status"] == "awaiting_payment"
+        assert cycle["total"] == expected_total
+
+        active = admin.get(f"{BASE_URL}/api/finance/payment-cycles/active")
+        assert active.status_code == 200
+        assert active.json()["id"] == cycle_id
+
+        direct_update = admin.post(
+            f"{BASE_URL}/api/finance/payments/status",
+            json={"expense_ids": [expense_id], "commission_ids": [commission_id], "paid": True},
+        )
+        assert direct_update.status_code == 200
+        assert direct_update.json()["updated"] == {"expenses": 0, "commissions": 0}
+
+        confirmed = admin.post(f"{BASE_URL}/api/finance/payment-cycles/{cycle_id}/confirm")
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["closed"] is True
+        assert confirmed.json()["total"] == expected_total
+
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            expense = database.expenses.find_one({"id": expense_id})
+            commission = database.commissions.find_one({"id": commission_id})
+            assert expense["paid"] is True
+            assert expense["payment_cycle_status"] == "closed"
+            assert commission["paid"] is True
+            assert commission["payment_cycle_status"] == "closed"
+
+        assert admin.get(f"{BASE_URL}/api/finance/payment-cycles/active").json() is None
+    finally:
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            database.expenses.delete_one({"id": expense_id})
+            database.commissions.delete_one({"id": commission_id})
+            if cycle_id:
+                database.payment_cycles.delete_one({"id": cycle_id})
 
 
 # --- Settings & dashboard ---

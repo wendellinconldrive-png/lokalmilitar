@@ -1295,6 +1295,8 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
         "daily_allowance": 1,
         "paid": 1,
         "paid_at": 1,
+        "payment_cycle_id": 1,
+        "payment_cycle_status": 1,
         "vehicle_name": 1,
         "vehicle_model": 1,
         "plate": 1,
@@ -1320,6 +1322,8 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
             "amount": 1,
             "paid": 1,
             "paid_at": 1,
+            "payment_cycle_id": 1,
+            "payment_cycle_status": 1,
             "created_at": 1,
         },
     ).sort("created_at", -1).to_list(None)
@@ -1337,6 +1341,8 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
             "daily_allowance": float(expense.get("daily_allowance") or 0),
             "paid": bool(expense.get("paid", False)),
             "paid_at": expense.get("paid_at"),
+            "payment_cycle_id": expense.get("payment_cycle_id"),
+            "payment_cycle_status": expense.get("payment_cycle_status"),
             "third_party": expense.get("vehicle_name")
             or expense.get("supplier_id")
             or "",
@@ -1360,6 +1366,8 @@ async def list_financial_payments(user: dict = Depends(require_admin)):
             "amount": float(commission.get("amount") or 0),
             "paid": bool(commission.get("paid", False)),
             "paid_at": commission.get("paid_at"),
+            "payment_cycle_id": commission.get("payment_cycle_id"),
+            "payment_cycle_status": commission.get("payment_cycle_status"),
             "third_party": commission.get("vendor_name") or "",
             "details": "",
         }
@@ -1385,17 +1393,146 @@ async def update_financial_payment_status(
     updated = {"expenses": 0, "commissions": 0}
     if payload.expense_ids:
         result = await db.expenses.update_many(
-            {"id": {"$in": payload.expense_ids}},
+            {
+                "id": {"$in": payload.expense_ids},
+                "payment_cycle_id": {"$exists": False},
+            },
             update,
         )
         updated["expenses"] = result.matched_count
     if payload.commission_ids:
         result = await db.commissions.update_many(
-            {"id": {"$in": payload.commission_ids}},
+            {
+                "id": {"$in": payload.commission_ids},
+                "payment_cycle_id": {"$exists": False},
+            },
             update,
         )
         updated["commissions"] = result.matched_count
     return {"updated": updated}
+
+@api.get("/finance/payment-cycles/active")
+async def get_active_payment_cycle(user: dict = Depends(require_admin)):
+    cycle = await db.payment_cycles.find_one(
+        {"status": "awaiting_payment"},
+        {"_id": 0},
+    )
+    return cycle
+
+@api.post("/finance/payment-cycles/close")
+async def close_pending_payment_cycle(user: dict = Depends(require_admin)):
+    active = await db.payment_cycles.find_one({"status": "awaiting_payment"})
+    if active:
+        raise HTTPException(409, "Já existe um fechamento aguardando confirmação de pagamento")
+
+    expenses = await db.expenses.find(
+        {
+            "paid": {"$ne": True},
+            "payment_cycle_id": {"$exists": False},
+            "$or": [
+                {"type": {"$ne": "VIAGEM"}},
+                {"order_id": {"$exists": False}},
+                {"order_id": None},
+                {"order_id": ""},
+            ],
+        },
+        {"_id": 0, "id": 1, "amount": 1, "fuel_cost": 1, "toll_cost": 1, "daily_allowance": 1},
+    ).to_list(None)
+    commissions = await db.commissions.find(
+        {"paid": {"$ne": True}, "payment_cycle_id": {"$exists": False}},
+        {"_id": 0, "id": 1, "amount": 1},
+    ).to_list(None)
+
+    if not expenses and not commissions:
+        raise HTTPException(400, "Não há saldos pendentes para fechar")
+
+    expense_ids = [expense["id"] for expense in expenses]
+    commission_ids = [commission["id"] for commission in commissions]
+    total = round(sum(
+        sum(float(expense.get(field) or 0) for field in ("amount", "fuel_cost", "toll_cost", "daily_allowance"))
+        for expense in expenses
+    ) + sum(float(commission.get("amount") or 0) for commission in commissions), 2)
+
+    cycle = {
+        "id": new_id(),
+        "status": "awaiting_payment",
+        "created_at": now_iso(),
+        "created_by": user["id"],
+        "expense_ids": expense_ids,
+        "commission_ids": commission_ids,
+        "expenses_count": len(expense_ids),
+        "commissions_count": len(commission_ids),
+        "total": total,
+    }
+    await db.payment_cycles.insert_one(cycle)
+
+    await db.expenses.update_many(
+        {"id": {"$in": expense_ids}},
+        {"$set": {"payment_cycle_id": cycle["id"], "payment_cycle_status": "awaiting_payment"}},
+    )
+    await db.commissions.update_many(
+        {"id": {"$in": commission_ids}},
+        {"$set": {"payment_cycle_id": cycle["id"], "payment_cycle_status": "awaiting_payment"}},
+    )
+    cycle.pop("_id", None)
+    return cycle
+
+@api.post("/finance/payment-cycles/{cycle_id}/confirm")
+async def confirm_pending_payment_cycle(cycle_id: str, user: dict = Depends(require_admin)):
+    cycle = await db.payment_cycles.find_one({"id": cycle_id, "status": "awaiting_payment"})
+    if not cycle:
+        raise HTTPException(404, "Fechamento de pagamento não encontrado ou já concluído")
+
+    confirmed_at = now_iso()
+    expense_ids = cycle.get("expense_ids") or []
+    commission_ids = cycle.get("commission_ids") or []
+    if expense_ids:
+        await db.expenses.update_many(
+            {"id": {"$in": expense_ids}},
+            {"$set": {
+                "paid": True,
+                "paid_at": confirmed_at,
+                "paid_by": user["id"],
+                "payment_cycle_status": "closed",
+            }},
+        )
+    if commission_ids:
+        await db.commissions.update_many(
+            {"id": {"$in": commission_ids}},
+            {"$set": {
+                "paid": True,
+                "paid_at": confirmed_at,
+                "paid_by": user["id"],
+                "payment_cycle_status": "closed",
+            }},
+        )
+
+    await db.payment_cycles.update_one(
+        {"id": cycle_id},
+        {"$set": {"status": "closed", "closed_at": confirmed_at, "closed_by": user["id"]}},
+    )
+    return {"closed": True, "total": cycle.get("total", 0), "cycle_id": cycle_id}
+
+@api.post("/finance/payment-cycles/{cycle_id}/cancel")
+async def cancel_pending_payment_cycle(cycle_id: str, user: dict = Depends(require_admin)):
+    cycle = await db.payment_cycles.find_one({"id": cycle_id, "status": "awaiting_payment"})
+    if not cycle:
+        raise HTTPException(404, "Fechamento de pagamento não encontrado")
+
+    expense_ids = cycle.get("expense_ids") or []
+    commission_ids = cycle.get("commission_ids") or []
+    if expense_ids:
+        await db.expenses.update_many(
+            {"id": {"$in": expense_ids}},
+            {"$unset": {"payment_cycle_id": "", "payment_cycle_status": ""}},
+        )
+    if commission_ids:
+        await db.commissions.update_many(
+            {"id": {"$in": commission_ids}},
+            {"$unset": {"payment_cycle_id": "", "payment_cycle_status": ""}},
+        )
+    await db.payment_cycles.delete_one({"id": cycle_id})
+    return {"cancelled": True}
 
 @api.post("/expenses/{expense_id}/consume")
 async def consume_supply(expense_id: str, payload: dict, user: dict = Depends(get_current_user)):
@@ -1706,6 +1843,8 @@ async def reconcile_stock(payload: StockCountRequest, user: dict = Depends(get_c
                 "stock_size": item.size,
                 "qty": abs(difference),
                 "kind": "ENTRADA" if difference > 0 else "SAIDA",
+                "previous_quantity": current_quantity,
+                "quantity_after": item.quantity,
                 "reason": "Ajuste por conferência de estoque",
                 "order_id": None,
                 "created_at": now_iso(),
