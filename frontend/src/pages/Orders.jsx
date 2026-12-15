@@ -1107,17 +1107,15 @@ export default function Orders({ mode }) {
                       <div key={`${item.product_id || item.name || "item"}-${index}`} className="lm-record-item" data-testid={`order-product-${o.number}-${index}`}>
                         <span>
                           {item.name || prodById[item.product_id]?.name || "Produto"}
-                          <span className="sub"> · {item.size || "-"} · {item.qty} × {formatBRL(Number(item.unit_price || 0))}</span>
+                          <span className="sub"> · {item.size || "-"} · {item.qty} un</span>
                         </span>
-                        <span className="val">{formatBRL(Number(item.subtotal ?? Number(item.qty || 0) * Number(item.unit_price || 0)))}</span>
                       </div>
                     )) : (
                       <div className="text-center text-xs text-neutral-500 py-2">Este pedido não possui produtos.</div>
                     )}
                   </div>
                 )}
-                <div className="lm-record-foot">
-                  <span className="lm-record-total">{formatBRL(o.total || 0)}</span>
+                <div className="lm-record-foot justify-end">
                   <div className="lm-record-actions">
                     <button className="lm-card-act" aria-label={`Editar pedido ${o.number}`} title="Editar" onClick={() => openEdit(o)} data-testid={`edit-order-${o.number}`}><Edit size={17} /></button>
                     {!["Entregue", "Retirado"].includes(o.status) && (
