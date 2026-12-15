@@ -1,0 +1,181 @@
+import asyncio
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
+os.environ.setdefault("DB_NAME", "lokalmilitar_test")
+os.environ.setdefault("JWT_SECRET", "test-only-secret")
+os.environ.pop("ENABLE_API_DOCS", None)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import server  # noqa: E402
+from server import (  # noqa: E402
+    HTTPException,
+    allowed_cors_origins,
+    app,
+    check_auth_rate_limit,
+    clear_auth_failures,
+    create_token,
+    get_current_user,
+    record_auth_failure,
+    update_settings,
+    validate_new_password,
+)
+
+
+def fake_request(method="POST", path="/api/auth/login"):
+    return SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="203.0.113.10"),
+        method=method,
+        url=SimpleNamespace(path=path),
+    )
+
+
+class FakeCollection:
+    def __init__(self, document=None):
+        self.document = document
+        self.inserted = []
+        self.updated = []
+
+    async def find_one(self, query, projection=None):
+        if self.document is None:
+            return None
+        return dict(self.document)
+
+    async def insert_one(self, document):
+        self.inserted.append(document)
+        return SimpleNamespace(inserted_id=document.get("id"))
+
+    async def update_one(self, query, update, upsert=False):
+        self.updated.append((query, update, upsert))
+        if self.document is None:
+            self.document = {"_id": query.get("_id"), "id": query.get("id")}
+        self.document.update(update.get("$set", {}))
+        return SimpleNamespace(matched_count=1, modified_count=1)
+
+    async def delete_one(self, query):
+        self.document = None
+        return SimpleNamespace(deleted_count=1)
+
+
+class FakeRateLimitCollection:
+    def __init__(self):
+        self.documents = {}
+
+    async def find_one(self, query, projection=None):
+        document = self.documents.get(query.get("_id"))
+        return dict(document) if document else None
+
+    async def update_one(self, query, update, upsert=False):
+        document = self.documents.setdefault(query["_id"], {"_id": query["_id"]})
+        document.update(update.get("$set", {}))
+        return SimpleNamespace(matched_count=1, modified_count=1)
+
+    async def delete_one(self, query):
+        self.documents.pop(query.get("_id"), None)
+        return SimpleNamespace(deleted_count=1)
+
+
+def test_api_docs_disabled_by_default():
+    assert app.docs_url is None
+    assert app.redoc_url is None
+    assert app.openapi_url is None
+
+
+def test_cors_defaults_to_official_origin(monkeypatch):
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("ALLOW_WILDCARD_CORS", raising=False)
+    assert allowed_cors_origins() == ["https://lokalmilitar.vercel.app"]
+
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    assert allowed_cors_origins() == ["https://lokalmilitar.vercel.app"]
+
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        " https://lokalmilitar.vercel.app/ , http://localhost:3000 ",
+    )
+    assert allowed_cors_origins() == [
+        "https://lokalmilitar.vercel.app",
+        "http://localhost:3000",
+    ]
+
+
+def test_password_minimum_length():
+    with pytest.raises(HTTPException) as error:
+        validate_new_password("curta123")
+    assert error.value.status_code == 400
+    validate_new_password("senha-com-12")
+
+
+def test_login_rate_limit_locks_after_five_failures(monkeypatch):
+    collection = FakeRateLimitCollection()
+    audit = FakeCollection()
+    monkeypatch.setattr(
+        server,
+        "db",
+        SimpleNamespace(auth_rate_limits=collection, audit_logs=audit),
+    )
+    request = fake_request()
+
+    async def run():
+        for _ in range(5):
+            await record_auth_failure("login", "user@example.com", request)
+        with pytest.raises(HTTPException) as error:
+            await check_auth_rate_limit("login", "user@example.com", request)
+        assert error.value.status_code == 429
+        await clear_auth_failures("login", "user@example.com", request)
+        await check_auth_rate_limit("login", "user@example.com", request)
+
+    asyncio.run(run())
+    assert audit.inserted[0]["action"] == "auth.rate_limited"
+
+
+def test_non_admin_cannot_change_store_settings(monkeypatch):
+    settings = FakeCollection({"id": "singleton", "pix_key": "old"})
+    audit = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(settings=settings, audit_logs=audit))
+    seller = {"id": "seller-1", "email": "seller@example.com", "role": "vendedor"}
+    request = fake_request(method="PUT", path="/api/settings")
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(update_settings({"pix_key": "new"}, request, seller))
+    assert error.value.status_code == 403
+
+    result = asyncio.run(
+        update_settings(
+            {"background_color": "#FFFFFF", "unexpected": "ignored"},
+            request,
+            seller,
+        )
+    )
+    assert result["background_color"] == "#FFFFFF"
+    assert "unexpected" not in settings.document
+    assert audit.inserted[0]["action"] == "settings.update"
+    assert audit.inserted[0]["details"] == {"changed_fields": ["background_color"]}
+
+
+def test_password_change_token_version_revokes_old_session(monkeypatch):
+    users = FakeCollection(
+        {
+            "id": "user-1",
+            "email": "user@example.com",
+            "name": "User",
+            "role": "vendedor",
+            "token_version": 2,
+        }
+    )
+    auth_state = FakeCollection(None)
+    monkeypatch.setattr(server, "db", SimpleNamespace(users=users, auth_state=auth_state))
+    monkeypatch.delenv("PUBLIC_ACCESS_MODE", raising=False)
+    old_token = create_token("user-1", "user@example.com", "vendedor", token_version=1)
+    credentials = SimpleNamespace(credentials=old_token)
+    request = fake_request(method="GET", path="/api/auth/me")
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(get_current_user(request, credentials))
+    assert error.value.status_code == 401

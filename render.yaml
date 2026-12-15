@@ -16,4 +16,8 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS
-        sync: false
+        value: https://lokalmilitar.vercel.app
+      - key: PUBLIC_ACCESS_MODE
+        value: "false"
+      - key: ENABLE_API_DOCS
+        value: "false"

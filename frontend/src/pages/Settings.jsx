@@ -314,7 +314,7 @@ const STORE_FIELDS = [
 ];
 
 export default function Settings() {
-  const { user, bg, applyBg, panel, applyPanel, theme, applyTheme, dashboardPreferences, applyDashboardPreferences } = useAuth();
+  const { user, logout, bg, applyBg, panel, applyPanel, theme, applyTheme, dashboardPreferences, applyDashboardPreferences } = useAuth();
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const [s, setS] = useState(null);
   const [users, setUsers] = useState([]);
@@ -387,8 +387,8 @@ export default function Settings() {
       }
     }
     api.get("/categories").then((r) => setCategories(r.data));
-    loadUsers();
     if (isAdmin) {
+      loadUsers();
       api.get("/vendors").then((response) => setVendors(response.data)).catch((error) => {
         toast.error(error.response?.data?.detail || "Não foi possível carregar os vendedores");
       });
@@ -714,7 +714,8 @@ export default function Settings() {
     try {
       await api.put("/auth/password", passwordChange);
       setPasswordChange({ current_password: "", new_password: "" });
-      toast.success("Senha alterada");
+      toast.success("Senha alterada. Entre novamente com a nova senha.");
+      window.setTimeout(logout, 900);
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível alterar a senha");
     }
@@ -1017,7 +1018,7 @@ export default function Settings() {
         </div>
       </section>}
 
-      <section className="lokal-panel p-4">
+      {isAdmin && <section className="lokal-panel p-4">
         <h2 className="lokal-stencil text-sm mb-3">Dados da empresa (impressão)</h2>
         <div className="grid md:grid-cols-2 gap-3">
           {STORE_FIELDS.map(([k, l]) => (
@@ -1029,9 +1030,9 @@ export default function Settings() {
         <button className="lokal-btn-primary mt-3" onClick={saveStore} disabled={isPending("save-store")} data-testid="save-settings">
           {isPending("save-store") ? "SALVANDO..." : "SALVAR"}
         </button>
-      </section>
+      </section>}
 
-      <section className="lokal-panel p-4">
+      {isAdmin && <section className="lokal-panel p-4">
         <h2 className="lokal-stencil text-sm mb-3">Usuários e vendedores</h2>
         <div className="overflow-x-auto">
         <table className="w-full text-sm table-mono mb-3">
@@ -1056,7 +1057,7 @@ export default function Settings() {
                 <option value="">— Nenhum —</option>
                 {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
               </select></td>}
-              {isAdmin && <td><input className="border px-2 py-1 text-sm min-w-40" type="password" placeholder="Opcional · mínimo 8"
+              {isAdmin && <td><input className="border px-2 py-1 text-sm min-w-40" type="password" placeholder="Opcional · mínimo 12"
                 value={userEdits[u.id]?.password || ""} onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], password: e.target.value } })} aria-label={`Nova senha de ${u.name}`} /></td>}
               <td className="whitespace-nowrap">{isAdmin && <>
                 <button className="text-green-800 p-1" onClick={() => updateUser(u.id)} disabled={isPending(`update-user:${u.id}`)} title="Salvar login e privilégios" data-testid={`save-user-${u.id}`}>
@@ -1071,7 +1072,7 @@ export default function Settings() {
           <div className="grid md:grid-cols-6 gap-2">
             <input className="border px-2 py-1.5 text-sm" placeholder="Nome" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} data-testid="nu-name" />
             <input className="border px-2 py-1.5 text-sm" placeholder="E-mail" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} data-testid="nu-email" />
-            <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Senha" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} data-testid="nu-password" />
+            <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Senha · mínimo 12" minLength={12} value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} data-testid="nu-password" />
             <select className="border px-2 py-1.5 text-sm" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })} data-testid="nu-role">
               <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Admin</option>
             </select>
@@ -1084,7 +1085,7 @@ export default function Settings() {
             </button>
           </div>
         ) : <div className="text-xs font-mono text-neutral-500">Apenas administradores podem gerenciar usuários.</div>}
-      </section>
+      </section>}
 
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="registration-invitations">
         <div>
@@ -1126,9 +1127,9 @@ export default function Settings() {
         <div className="grid md:grid-cols-3 gap-2">
           <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Senha atual" value={passwordChange.current_password}
             onChange={(e) => setPasswordChange({ ...passwordChange, current_password: e.target.value })} data-testid="current-password" />
-          <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Nova senha · mínimo 8 caracteres" minLength={8} value={passwordChange.new_password}
+          <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Nova senha · mínimo 12 caracteres" minLength={12} value={passwordChange.new_password}
             onChange={(e) => setPasswordChange({ ...passwordChange, new_password: e.target.value })} data-testid="new-password" />
-          <button className="lokal-btn-primary" onClick={changeOwnPassword} disabled={!passwordChange.current_password || passwordChange.new_password.length < 8 || isPending("change-password")} data-testid="change-password">
+          <button className="lokal-btn-primary" onClick={changeOwnPassword} disabled={!passwordChange.current_password || passwordChange.new_password.length < 12 || isPending("change-password")} data-testid="change-password">
             {isPending("change-password") ? "ALTERANDO..." : "ALTERAR SENHA"}
           </button>
         </div>

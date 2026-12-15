@@ -88,8 +88,8 @@ export default function Login() {
           <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required
             className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
             data-testid="login-email" />
-          <label className="text-xs text-neutral-400 font-mono">SENHA {registering && "(mínimo 8 caracteres)"}</label>
-          <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" required minLength={registering ? 8 : undefined}
+          <label className="text-xs text-neutral-400 font-mono">SENHA {registering && "(mínimo 12 caracteres)"}</label>
+          <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" required minLength={registering ? 12 : undefined}
             className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
             data-testid="login-password" />
           {!registering && <label className="flex items-center gap-2 text-xs text-neutral-400 font-mono mb-5">
