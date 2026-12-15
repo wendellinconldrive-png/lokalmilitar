@@ -15,7 +15,6 @@ const Stock = lazy(() => import("@/pages/Stock"));
 const Orders = lazy(() => import("@/pages/Orders"));
 const Commissions = lazy(() => import("@/pages/Commissions"));
 const ExpensePayments = lazy(() => import("@/pages/ExpensePayments"));
-const DesignAgent = lazy(() => import("@/pages/DesignAgent"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const simplePage = (name) =>
   lazy(() => import("@/pages/SimplePages").then((module) => ({ default: module[name] })));
@@ -75,7 +74,6 @@ function App() {
               <Route path="/veiculos" element={<Vehicles />} />
               <Route path="/comissoes" element={<Commissions />} />
               <Route path="/gastos-pagamentos" element={<ExpensePayments />} />
-              <Route path="/agente-design" element={<DesignAgent />} />
               <Route path="/insumos" element={<Insumos />} />
               <Route path="/viagens" element={<Viagens />} />
               <Route path="/manutencao" element={<Manutencao />} />

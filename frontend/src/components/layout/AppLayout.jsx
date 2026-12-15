@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   LayoutDashboard, Package, Boxes, ShoppingCart, Repeat, Users, Tag, Truck,
-  Wrench, Fuel, DollarSign, Settings, LogOut, Menu, X, Car, Bell, BellRing, Check, Palette
+  Wrench, Fuel, DollarSign, Settings, LogOut, Menu, X, Car, Bell, BellRing, Check
 } from "lucide-react";
 
 const navGroups = [
@@ -37,7 +37,6 @@ const navGroups = [
     { to: "/manutencao", label: "Manutenção de veículo", icon: Wrench },
   ]},
   { label: "Gestão", items: [
-    { to: "/agente-design", label: "Agente de design", icon: Palette, adminOnly: true },
     { to: "/configuracoes", label: "Configurações", icon: Settings },
   ]},
 ];
