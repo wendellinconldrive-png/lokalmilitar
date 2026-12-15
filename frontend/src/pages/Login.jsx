@@ -75,23 +75,23 @@ export default function Login() {
             </div>}
           </div>
           {registering && <>
-            <label className="text-xs text-neutral-400 font-mono">NOME</label>
+            <label htmlFor="register-name" className="text-xs text-neutral-400 font-mono">NOME</label>
             <input value={name} onChange={(e) => setName(e.target.value)} type="text" required
               className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
-              data-testid="register-name" />
-            <label className="text-xs text-neutral-400 font-mono">CÓDIGO DE CONVITE</label>
+              id="register-name" autoComplete="name" data-testid="register-name" />
+            <label htmlFor="register-invite-code" className="text-xs text-neutral-400 font-mono">CÓDIGO DE CONVITE</label>
             <input value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} type="text" required
               className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
-              autoComplete="off" data-testid="register-invite-code" />
+              id="register-invite-code" autoComplete="off" data-testid="register-invite-code" />
           </>}
-          <label className="text-xs text-neutral-400 font-mono">E-MAIL</label>
+          <label htmlFor="login-email" className="text-xs text-neutral-400 font-mono">E-MAIL</label>
           <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required
             className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
-            data-testid="login-email" />
-          <label className="text-xs text-neutral-400 font-mono">SENHA {registering && "(mínimo 12 caracteres)"}</label>
+            id="login-email" autoComplete="email" inputMode="email" data-testid="login-email" />
+          <label htmlFor="login-password" className="text-xs text-neutral-400 font-mono">SENHA {registering && "(mínimo 12 caracteres)"}</label>
           <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" required minLength={registering ? 12 : undefined}
             className="w-full bg-black border border-neutral-700 text-white px-3 py-2 mb-4 mt-1 rounded-sm font-mono text-sm"
-            data-testid="login-password" />
+            id="login-password" autoComplete={registering ? "new-password" : "current-password"} data-testid="login-password" />
           {!registering && <label className="flex items-center gap-2 text-xs text-neutral-400 font-mono mb-5">
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} data-testid="login-remember" />
             Manter conectado neste dispositivo

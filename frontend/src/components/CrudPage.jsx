@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { Plus, Edit, Trash2 } from "lucide-react";
@@ -11,10 +11,24 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
   const [rows, setRows] = useState([]);
   const [editing, setEditing] = useState(null);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const { run: withSubmitLock, isPending } = useSubmitLock();
 
-  const load = () => api.get(`/${endpoint}`).then((r) => setRows(filter ? r.data.filter(filter) : r.data));
-  useEffect(() => { load(); }, [endpoint]); // eslint-disable-line react-hooks/exhaustive-deps
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const r = await api.get(`/${endpoint}`);
+      setRows(filter ? r.data.filter(filter) : r.data);
+    } catch (error) {
+      setLoadError(error.response?.data?.detail || "Não foi possível carregar os registros. Verifique a conexão e tente novamente.");
+    } finally {
+      setLoading(false);
+    }
+  }, [endpoint]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
 
   const save = () => withSubmitLock("save", async () => {
     const isHidden = (field) => typeof field.hidden === "function" ? field.hidden(editing) : !!field.hidden;
@@ -45,8 +59,12 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
     }
   };
 
-  const sortedRows = sortRows ? [...rows].sort(sortRows) : rows;
-  const shown = sortedRows.filter((r) => !search || JSON.stringify(r).toLowerCase().includes(search.toLowerCase()));
+  const shown = useMemo(() => {
+    const sortedRows = sortRows ? [...rows].sort(sortRows) : rows;
+    const term = deferredSearch.trim().toLowerCase();
+    if (!term) return sortedRows;
+    return sortedRows.filter((r) => JSON.stringify(r).toLowerCase().includes(term));
+  }, [rows, sortRows, deferredSearch]);
   const resolvedHeaderContent = typeof headerContent === "function" ? headerContent({ rows, shown }) : headerContent;
 
   return (
@@ -90,13 +108,24 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
               <tr key={r.id} className="border-t hover:bg-neutral-50" data-testid={`${testid}-row`}>
                 {columns.map((c) => <td key={c.label} className="p-2">{c.render ? c.render(r) : r[c.key]}</td>)}
                 <td className="p-2 whitespace-nowrap">
-                  <button className="p-1 hover:bg-neutral-200" onClick={() => setEditing(prepareEdit ? prepareEdit(r) : { ...r })} data-testid={`${testid}-edit-${r.id}`}><Edit size={13} /></button>
+                  <button className="p-2 -m-1 hover:bg-neutral-200" aria-label="Editar registro" title="Editar" onClick={() => setEditing(prepareEdit ? prepareEdit(r) : { ...r })} data-testid={`${testid}-edit-${r.id}`}><Edit size={15} /></button>
                   {rowActions?.(r, load)}
-                  <button className="p-1 hover:bg-red-100 text-red-700" onClick={() => remove(r)} data-testid={`${testid}-delete-${r.id}`}><Trash2 size={13} /></button>
+                  <button className="p-2 -m-1 hover:bg-red-100 text-red-700" aria-label="Excluir registro" title="Excluir" onClick={() => remove(r)} data-testid={`${testid}-delete-${r.id}`}><Trash2 size={15} /></button>
                 </td>
               </tr>
             ))}
-            {shown.length === 0 && <tr><td colSpan={columns.length + 1} className="p-6 text-center text-neutral-500 text-xs">Nenhum registro.</td></tr>}
+            {loading && rows.length === 0 && [0, 1, 2, 3].map((item) => (
+              <tr key={`skeleton-${item}`} aria-hidden="true">
+                <td colSpan={columns.length + 1} className="p-2"><div className="lm-skeleton" style={{ height: 18 }} /></td>
+              </tr>
+            ))}
+            {!loading && loadError && (
+              <tr><td colSpan={columns.length + 1} className="p-6 text-center text-xs">
+                <p className="text-red-700 mb-3" role="alert">{loadError}</p>
+                <button type="button" className="lm-btn lm-btn-dark" onClick={load} data-testid={`${testid}-retry`}>Tentar novamente</button>
+              </td></tr>
+            )}
+            {!loading && !loadError && shown.length === 0 && <tr><td colSpan={columns.length + 1} className="p-6 text-center text-neutral-500 text-xs">{search ? "Nenhum registro encontrado para esta busca." : "Nenhum registro."}</td></tr>}
           </tbody>
         </table>
       </div>

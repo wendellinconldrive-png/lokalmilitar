@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import { toast } from "sonner";
@@ -157,6 +157,7 @@ export default function Products() {
   const [desmontar, setDesmontar] = useState(null);
   const [montar, setMontar] = useState(null);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [categoryFilter, setCategoryFilter] = useState("");
   const [sortBy, setSortBy] = useState("name");
   const [sortDirection, setSortDirection] = useState("asc");
@@ -217,9 +218,9 @@ export default function Products() {
     setParams(nextParams);
   };
 
-  const filtered = products.filter((p) => {
+  const filtered = useMemo(() => products.filter((p) => {
     const matchesCategory = !categoryFilter || p.category_id === categoryFilter || p.subcategory_id === categoryFilter;
-    const matchesSearch = !search || (p.name + p.sku + catName(p.category_id) + catName(p.subcategory_id) + (p.color || "")).toLowerCase().includes(search.toLowerCase());
+    const matchesSearch = !deferredSearch || (p.name + p.sku + catName(p.category_id) + catName(p.subcategory_id) + (p.color || "")).toLowerCase().includes(deferredSearch.toLowerCase());
     return matchesCategory && matchesSearch && (!showMountable || getMountableSizes(p, byId).length > 0);
   }).sort((first, second) => {
     const totalStock = (product) => (product.sizes || []).reduce((sum, item) => sum + Number(item.stock || 0), 0);
@@ -233,7 +234,7 @@ export default function Products() {
       ? firstValue - secondValue
       : String(firstValue).localeCompare(String(secondValue), "pt-BR", { numeric: true, sensitivity: "base" });
     return sortDirection === "asc" ? result : -result;
-  });
+  }), [products, categoryFilter, deferredSearch, showMountable, byId, categories, sortBy, sortDirection]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div data-testid="products-page">
