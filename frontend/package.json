@@ -63,7 +63,7 @@
   },
   "scripts": {
     "start": "craco start",
-    "build": "craco build",
+    "build": "node scripts/decode-icons.js && craco build",
     "test": "craco test"
   },
   "browserslist": {
