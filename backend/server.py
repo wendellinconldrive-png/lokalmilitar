@@ -713,6 +713,9 @@ class Order(BaseModel):
     payment: str = "PIX"
     notes: Optional[str] = None
     expected_date: Optional[str] = None
+    payment_due_date: Optional[str] = None  # vencimento quando payment == "Prazo"
+    idempotency_key: Optional[str] = None  # chave de criação (header Idempotency-Key)
+    created_by: Optional[str] = None
     vehicle_id: Optional[str] = None
     vehicle_name: Optional[str] = None
     delivery_type: Optional[str] = None  # ENTREGA | RETIRADA | CORREIO
@@ -2253,6 +2256,36 @@ async def update_order_number_sequence(
 ORDER_TYPES = ("VENDA", "TROCA", "DEVOLUCAO", "ORCAMENTO")
 ORDER_STATUSES = ("Anotado", "Separado", "Entregue", "Retirado", "Cancelado")
 ORDER_PAYMENTS = ("PIX", "Dinheiro", "Cartão", "Prazo")
+ORDER_DELIVERY_TYPES = ("ENTREGA", "RETIRADA", "CORREIO")
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
+
+def _normalize_idempotency_key(value):
+    """Valida a chave de idempotência enviada no header Idempotency-Key."""
+    if value is None or str(value).strip() == "":
+        return None
+    key = str(value).strip()
+    if not _IDEMPOTENCY_KEY_RE.match(key):
+        raise HTTPException(422, "Chave de idempotência inválida")
+    return key
+
+def _valid_order_date(value):
+    if value is None or value == "":
+        return True
+    text = str(value).strip()
+    try:
+        datetime.strptime(text[:10], "%Y-%m-%d")
+    except ValueError:
+        return False
+    return len(text) == 10 or text[10] in ("T", " ")
+
+async def _find_idempotent_order(user_id, key):
+    if not key:
+        return None
+    order = await db.orders.find_one(
+        {"created_by": user_id, "idempotency_key": key},
+        {"_id": 0, "idempotency_key": 0},
+    )
+    return order
 
 def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = None):
     """Business validation for order create/update.
@@ -2276,6 +2309,14 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
     payment = order.get("payment") or "PIX"
     if field_touched("payment") and payment not in ORDER_PAYMENTS:
         raise HTTPException(422, f"Forma de pagamento inválida: {payment}")
+    delivery_type = order.get("delivery_type") or None
+    if field_touched("delivery_type") and delivery_type is not None \
+            and delivery_type not in ORDER_DELIVERY_TYPES:
+        raise HTTPException(422, f"Tipo de entrega inválido: {delivery_type}")
+    for date_field, label in (("expected_date", "Data prevista"),
+                              ("payment_due_date", "Vencimento do pagamento")):
+        if field_touched(date_field) and not _valid_order_date(order.get(date_field)):
+            raise HTTPException(422, f"{label} inválida; use AAAA-MM-DD")
 
     customer_name = str(order.get("customer_name") or "").strip()
     if (creating or "customer_id" in payload or "customer_name" in payload) \
@@ -2702,12 +2743,12 @@ def _stock_relevant_order_fields(order: dict) -> dict:
 @api.get("/orders")
 async def list_orders(user: dict = Depends(get_current_user)):
     return await db.orders.find(
-        {}, {"_id": 0, "signature": 0}
+        {}, {"_id": 0, "signature": 0, "idempotency_key": 0}
     ).sort("created_at", -1).to_list(5000)
 
 @api.get("/orders/{oid}")
 async def get_order(oid: str, user: dict = Depends(get_current_user)):
-    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    order = await db.orders.find_one({"id": oid}, {"_id": 0, "idempotency_key": 0})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
     return order
@@ -2723,7 +2764,25 @@ async def mark_order_whatsapp_shared(oid: str, user: dict = Depends(get_current_
     return await db.orders.find_one({"id": oid}, {"_id": 0})
 
 @api.post("/orders")
-async def create_order(payload: dict, user: dict = Depends(get_current_user)):
+async def create_order(
+    payload: dict,
+    user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+):
+    # Retry com a mesma chave (ex.: rede caiu após gravar) devolve o pedido
+    # já criado, sem novo número, comissão ou baixa de estoque.
+    key = _normalize_idempotency_key(idempotency_key)
+    if key:
+        existing = await _find_idempotent_order(user["id"], key)
+        if existing:
+            return existing
+    payload.pop("idempotency_key", None)
+    payload.pop("created_by", None)
+    if payload.get("payment") != "Prazo":
+        payload["payment_due_date"] = None
+    for date_field in ("expected_date", "payment_due_date", "delivery_type"):
+        if payload.get(date_field) == "":
+            payload[date_field] = None
     assigned_vendor_id = user.get("vendor_id") if user.get("role") == "vendedor" else None
     assigned_vendor = None
     if assigned_vendor_id:
@@ -2772,7 +2831,18 @@ async def create_order(payload: dict, user: dict = Depends(get_current_user)):
                 await db.customers.insert_one(customer.copy())
             doc["customer_id"] = customer["id"]
             doc["customer_name"] = customer["name"]
-    await db.orders.insert_one(doc)
+    doc["created_by"] = user["id"]
+    if key:
+        doc["idempotency_key"] = key
+    try:
+        await db.orders.insert_one(doc)
+    except DuplicateKeyError:
+        # Corrida entre duas tentativas simultâneas com a mesma chave:
+        # o índice único parcial garante um só pedido; devolve o vencedor.
+        existing = await _find_idempotent_order(user["id"], key)
+        if existing:
+            return existing
+        raise
     try:
         await _sync_order_stock_to_status(doc)
     except Exception:
@@ -2780,7 +2850,7 @@ async def create_order(payload: dict, user: dict = Depends(get_current_user)):
         raise
     if doc["status"] in ACTIVE_STATUSES and doc["type"] in ("VENDA",):
         await _record_commission(doc)
-    return await db.orders.find_one({"id": doc["id"]}, {"_id": 0})
+    return await db.orders.find_one({"id": doc["id"]}, {"_id": 0, "idempotency_key": 0})
 
 async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: bool = False):
     old = await db.orders.find_one({"id": oid})
@@ -2807,6 +2877,14 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
             raise HTTPException(400, "Use a ação Entregar/Retirar para concluir o pedido")
     payload.pop("id", None)
     payload.pop("number", None)
+    payload.pop("idempotency_key", None)
+    payload.pop("created_by", None)
+    for date_field in ("expected_date", "payment_due_date", "delivery_type"):
+        if payload.get(date_field) == "":
+            payload[date_field] = None
+    effective_payment = payload.get("payment", old.get("payment"))
+    if effective_payment != "Prazo" and ("payment" in payload or "payment_due_date" in payload):
+        payload["payment_due_date"] = None
     payload.pop("fulfilled_at", None)
     payload.pop("separated_at", None)
     payload.pop("stock_applied", None)
@@ -2903,6 +2981,7 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
         original_order = await db.orders.find_one({"id": doc.get("original_order_id")}, {"_id": 0})
         if original_order and original_order.get("type") == "VENDA":
             await _record_commission(original_order)
+    doc.pop("idempotency_key", None)
     return doc
 
 @api.put("/orders/{oid}")
@@ -4269,7 +4348,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_origins=allowed_cors_origins(),
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Offline-Operation-Id"],
+    allow_headers=["Authorization", "Content-Type", "X-Offline-Operation-Id", "Idempotency-Key"],
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -4437,6 +4516,13 @@ async def startup():
         await db[_collection].create_index("id")
     await db.orders.create_index([("status", 1), ("created_at", -1)])
     await db.orders.create_index("customer_id")
+    # Idempotência na criação: uma chave por usuário gera no máximo um pedido.
+    await db.orders.create_index(
+        [("created_by", 1), ("idempotency_key", 1)],
+        unique=True,
+        partialFilterExpression={"idempotency_key": {"$type": "string"}},
+        name="orders_idempotency_key_unique",
+    )
     await db.commissions.create_index([("vendor_id", 1), ("created_at", -1)])
     await db.commissions.create_index("order_id")
     await db.stock_movements.create_index([("product_id", 1), ("created_at", -1)])

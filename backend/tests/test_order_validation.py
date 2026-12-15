@@ -72,3 +72,68 @@ def test_update_rejects_invalid_touched_fields():
     assert_rejected({"items": [{**ITEM, "qty": 2.5}]}, old=old)
     assert_rejected({"status": "Foo"}, old=old)
     assert_rejected({"items": []}, old=old)
+
+
+# --- Entrega / prazo ---------------------------------------------------------
+
+def test_delivery_and_due_date_valid_pass():
+    payload = valid_payload(payment="Prazo", delivery_type="CORREIO",
+                            expected_date="2026-12-20", payment_due_date="2027-01-10")
+    _validate_order_payload(payload, payload)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"delivery_type": "MOTOBOY"},
+    {"expected_date": "20/12/2026"},
+    {"expected_date": "2026-13-01"},
+    {"payment": "Prazo", "payment_due_date": "amanha"},
+])
+def test_create_rejects_invalid_delivery_or_dates(overrides):
+    assert_rejected(valid_payload(**overrides))
+
+
+def test_update_tolerates_legacy_delivery_values_when_untouched():
+    old = valid_payload(delivery_type="ENTREGA", expected_date="2026-12-20T00:00:00")
+    payload = {"notes": "ok"}
+    _validate_order_payload({**old, **payload}, payload, old=old)
+    assert_rejected({"delivery_type": "FOO"}, old=old)
+
+
+# --- Idempotência ------------------------------------------------------------
+
+def test_normalize_idempotency_key():
+    from server import _normalize_idempotency_key
+    assert _normalize_idempotency_key(None) is None
+    assert _normalize_idempotency_key("  ") is None
+    assert _normalize_idempotency_key(" 550e8400-e29b-41d4-a716-446655440000 ") == \
+        "550e8400-e29b-41d4-a716-446655440000"
+    for bad in ("curta", "com espaço no meio ok", "x" * 200):
+        with pytest.raises(HTTPException) as excinfo:
+            _normalize_idempotency_key(bad)
+        assert excinfo.value.status_code == 422
+
+
+def test_create_order_retry_returns_existing_without_side_effects(monkeypatch):
+    import asyncio
+    import server
+
+    existing = {"id": "o1", "number": 42, "customer_name": "Cliente"}
+    calls = {"find": 0}
+
+    class FakeOrders:
+        async def find_one(self, query, projection=None):
+            calls["find"] += 1
+            assert query == {"created_by": "u1", "idempotency_key": "retry-key-123"}
+            return dict(existing)
+
+    class FakeDb:
+        orders = FakeOrders()
+
+    monkeypatch.setattr(server, "db", FakeDb())
+    result = asyncio.run(server.create_order(
+        valid_payload(),
+        user={"id": "u1", "role": "admin", "name": "Admin"},
+        idempotency_key="retry-key-123",
+    ))
+    assert result == existing
+    assert calls["find"] == 1
