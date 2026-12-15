@@ -2,8 +2,9 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
-import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag } from "lucide-react";
-import FilterMenu from "@/components/FilterMenu";
+import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal } from "lucide-react";
+import FilterMenu, { FilterSection } from "@/components/FilterMenu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -118,11 +119,19 @@ export default function Stock() {
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
   const [reconciliationSearch, setReconciliationSearch] = useState("");
   const [countedQuantities, setCountedQuantities] = useState({});
+  const [loading, setLoading] = useState(true);
   const { run: withSubmitLock, isPending } = useSubmitLock();
 
   const load = async () => {
-    const [p, m, c, o] = await Promise.all([api.get("/products"), api.get("/stock_movements"), api.get("/categories"), api.get("/orders")]);
-    setProducts(p.data); setMovements(m.data); setCategories(c.data); setOrders(o.data);
+    setLoading(true);
+    try {
+      const [p, m, c, o] = await Promise.all([api.get("/products"), api.get("/stock_movements"), api.get("/categories"), api.get("/orders")]);
+      setProducts(p.data); setMovements(m.data); setCategories(c.data); setOrders(o.data);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível carregar o estoque");
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => { load(); }, []);
   const repairOrderStock = async (orderId) => {
@@ -370,22 +379,29 @@ export default function Stock() {
   return (
     <div data-testid="stock-page">
       <div className="lm-page-head flex items-end justify-between gap-3 flex-wrap">
-        <div><h1>Estoque — Entrada / Saída</h1><p>{all.items} itens · {formatBRL(all.value)} em valor de venda</p></div>
+        <div><h1>Estoque — Entrada / Saída</h1><p>{loading ? "Carregando estoque..." : `${all.items} itens · ${formatBRL(all.value)} em valor de venda`}</p></div>
         <div className="flex gap-2">
           <button className="lm-btn lm-btn-olive" onClick={() => { setForm({ ...BLANK, kind: "ENTRADA" }); setEntryItems([BLANK_ENTRY_ITEM]); setModal("in"); }} data-testid="btn-entry"><Download size={16} />Entrada (NF)</button>
           <button className="lm-btn lm-btn-red" onClick={() => { setForm({ ...BLANK, kind: "SAIDA" }); setModal("out"); }} data-testid="btn-exit"><Upload size={16} />Saída / Avaria</button>
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2 mb-4">
-        <button className="lm-btn lm-btn-dark" onClick={() => printBy(false)} data-testid="btn-print-full"><Printer size={15} />Imprimir estoque completo A4</button>
+      <div className="lm-toolbar">
         <button className="lm-btn lm-btn-outline" onClick={() => { setCountedQuantities({}); setReconciliationSearch(""); setReconciliationOpen(true); }} data-testid="btn-stock-reconciliation"><FileText size={15} />Conferência de estoque</button>
-        <button className="lm-btn lm-btn-dark" onClick={() => printBy(true)} data-testid="btn-print-cat"><Printer size={15} />Imprimir estoque por categoria</button>
-        <button className="lm-btn lm-btn-gold" onClick={() => openPrint("Estoque", rows)} data-testid="btn-export-pdf"><FileText size={15} />Exportar PDF</button>
-        <button className="lm-btn lm-btn-outline" onClick={exportExcel} data-testid="btn-export-excel"><FileSpreadsheet size={15} />Exportar Excel</button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="lm-btn lm-btn-outline" data-testid="stock-more-actions"><MoreHorizontal size={15} />Mais ações</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-64">
+            <DropdownMenuItem onSelect={() => printBy(false)} data-testid="btn-print-full"><Printer size={15} />Imprimir estoque completo A4</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => printBy(true)} data-testid="btn-print-cat"><Printer size={15} />Imprimir estoque por categoria</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openPrint("Estoque", rows)} data-testid="btn-export-pdf"><FileText size={15} />Exportar PDF</DropdownMenuItem>
+            <DropdownMenuItem onSelect={exportExcel} data-testid="btn-export-excel"><FileSpreadsheet size={15} />Exportar Excel</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
-      <div className="flex flex-wrap gap-2 mb-3 items-stretch">
+      <div className="lm-toolbar">
         <div className="lm-seg">
           <button className={tab === "posicao" ? "on" : ""} onClick={() => setTab("posicao")} data-testid="tab-posicao">Posição atual</button>
           <button className={tab === "historico" ? "on" : ""} onClick={() => setTab("historico")} data-testid="tab-historico">Histórico</button>
@@ -404,39 +420,40 @@ export default function Stock() {
             <Printer size={15} />Imprimir entradas de estoque
           </button>
         )}
+        <div className="lm-search relative">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+          <input type="search" className="lm-input lm-search-input w-full" placeholder="Buscar produto, SKU ou tamanho..." aria-label="Buscar no estoque" value={q} onChange={(e) => setQ(e.target.value)} data-testid="stock-search" />
+        </div>
         <FilterMenu
           title="Filtros de estoque"
-          description="Busque produtos e refine a posição do estoque."
+          description="Refine a posição do estoque. A busca fica na barra acima."
           triggerTestId="stock-filter-menu-toggle"
           contentTestId="stock-filters"
+          activeCount={(cat ? 1 : 0) + (subcategory ? 1 : 0) + (onlyLow ? 1 : 0)}
+          onClear={() => { setCat(""); setSubcategory(""); setOnlyLow(false); }}
         >
-          <div className="relative">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input className="lm-input lm-search-input w-full" placeholder="Buscar..." value={q} onChange={(e) => setQ(e.target.value)} data-testid="stock-search" />
-          </div>
-          <label className="block text-xs">
-            Categoria
-            <select className="lm-input mt-1 w-full" value={cat} onChange={(e) => { setCat(e.target.value); setSubcategory(""); }} data-testid="stock-cat-filter">
-              <option value="">Todas categorias</option>{topCategories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+          <FilterSection label="Categoria">
+            <select className="lm-input w-full" value={cat} onChange={(e) => { setCat(e.target.value); setSubcategory(""); }} data-testid="stock-cat-filter" aria-label="Categoria">
+              <option value="">Todas as categorias</option>{topCategories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
             </select>
-          </label>
-          <label className="block text-xs">
-            Subcategoria
-            <select className="lm-input mt-1 w-full" value={subcategory} onChange={(e) => setSubcategory(e.target.value)} data-testid="stock-subcategory-filter">
-              <option value="">Todas subcategorias</option>{subcategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </FilterSection>
+          <FilterSection label="Subcategoria">
+            <select className="lm-input w-full" value={subcategory} onChange={(e) => setSubcategory(e.target.value)} data-testid="stock-subcategory-filter" aria-label="Subcategoria">
+              <option value="">Todas as subcategorias</option>{subcategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={onlyLow} onChange={(e) => setOnlyLow(e.target.checked)} data-testid="stock-only-low" />
-            Só estoque baixo
-          </label>
+          </FilterSection>
+          <FilterSection label="Situação">
+            <button type="button" className={`lm-chip-btn ${onlyLow ? "on" : ""}`} aria-pressed={onlyLow} onClick={() => setOnlyLow((v) => !v)} data-testid="stock-only-low">
+              Só estoque baixo
+            </button>
+          </FilterSection>
         </FilterMenu>
       </div>
 
       <div className="lm-table-wrap overflow-x-auto">
         {tab === "posicao" ? (
           <table className="lm-table">
-            <thead><tr><th>SKU</th><th>Produto</th><th>Categoria</th><th>Tamanho</th><th>Qtd</th><th>Custo</th><th>Venda</th><th>Local</th><th>Ações</th></tr></thead>
+            <thead><tr><th>SKU</th><th>Produto</th><th>Categoria</th><th>Tamanho</th><th className="lm-num">Qtd</th><th className="lm-num">Custo</th><th className="lm-num">Venda</th><th>Local</th><th className="lm-actions-cell">Ações</th></tr></thead>
             <tbody>
               {groupedRows.map(({ id, variants, product: r }) => {
                 const isGroup = variants.length > 1;
@@ -471,12 +488,12 @@ export default function Stock() {
                       </td>
                       <td>{r.cat}</td>
                       <td><span className="chip">{isGroup ? `${variants.length} variedades` : r.size}</span></td>
-                      <td><span className={`chip ${groupIsLow ? "chip-low" : ""}`}>{groupStock}</span></td>
-                      <td>{formatBRL(r.cost)}</td><td>{formatBRL(r.price)}</td><td>{r.shelf}</td>
-                      <td>
+                      <td className="lm-num">{groupIsLow ? <span className="chip chip-low" title="Estoque baixo">{groupStock}</span> : <span className="font-semibold">{groupStock}</span>}</td>
+                      <td className="lm-num">{formatBRL(r.cost)}</td><td className="lm-num">{formatBRL(r.price)}</td><td>{r.shelf || <span className="text-neutral-400">—</span>}</td>
+                      <td className="lm-actions-cell">
                         <button
                           type="button"
-                          className="p-1.5 hover:bg-[#E8E2D5] rounded"
+                          className="lm-icon-btn"
                           title="Imprimir etiqueta(s) de prateleira"
                           aria-label={`Imprimir etiquetas de ${r.name}`}
                           onClick={() => printShelfLabels(variants.filter((variant) => variant.stock > 0))}
@@ -492,12 +509,12 @@ export default function Stock() {
                         <td className="font-head pl-10">{variant.name}</td>
                         <td>{variant.cat}</td>
                         <td><span className="chip">{variant.size}</span></td>
-                        <td><span className={`chip ${variant.min > 0 && variant.stock <= variant.min ? "chip-low" : ""}`}>{variant.stock}</span></td>
-                        <td>{formatBRL(variant.cost)}</td><td>{formatBRL(variant.price)}</td><td>{variant.shelf}</td>
-                        <td>
+                        <td className="lm-num">{variant.min > 0 && variant.stock <= variant.min ? <span className="chip chip-low" title="Estoque baixo">{variant.stock}</span> : variant.stock}</td>
+                        <td className="lm-num">{formatBRL(variant.cost)}</td><td className="lm-num">{formatBRL(variant.price)}</td><td>{variant.shelf || <span className="text-neutral-400">—</span>}</td>
+                        <td className="lm-actions-cell">
                           <button
                             type="button"
-                            className="p-1.5 hover:bg-[#E8E2D5] rounded"
+                            className="lm-icon-btn"
                             title="Imprimir etiqueta deste tamanho"
                             aria-label={`Imprimir etiqueta de ${variant.name}, tamanho ${variant.size}`}
                             onClick={() => printShelfLabels([variant])}
@@ -511,7 +528,10 @@ export default function Stock() {
                   </React.Fragment>
                 );
               })}
-              {rows.length === 0 && <tr><td colSpan={9} className="text-center text-neutral-500 py-8">Nenhum item.</td></tr>}
+              {loading && rows.length === 0 && [0, 1, 2, 3].map((item) => (
+                <tr key={`skeleton-${item}`} aria-hidden="true"><td colSpan={9} className="p-2"><div className="lm-skeleton" style={{ height: 24 }} /></td></tr>
+              ))}
+              {!loading && rows.length === 0 && <tr><td colSpan={9} className="text-center text-neutral-500 py-8">{q || cat || subcategory || onlyLow ? "Nenhum item encontrado para esta busca/filtro." : "Nenhum item em estoque."}</td></tr>}
             </tbody>
           </table>
         ) : (

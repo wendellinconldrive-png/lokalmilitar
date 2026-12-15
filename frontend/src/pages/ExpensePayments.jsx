@@ -318,6 +318,8 @@ export default function ExpensePayments() {
             description="Filtre cada categoria por mês e situação."
             triggerTestId="payments-filter-menu-toggle"
             contentTestId="payments-filters"
+            activeCount={Object.values(categoryFilters).reduce((total, f) => total + (f.status !== "all" ? 1 : 0) + (f.month ? 1 : 0), 0)}
+            onClear={() => setCategoryFilters(Object.fromEntries(Object.keys(TYPE_LABELS).map((type) => [type, { status: "all", month: "" }])))}
           >
               <div>
                 <label className="block text-xs">
