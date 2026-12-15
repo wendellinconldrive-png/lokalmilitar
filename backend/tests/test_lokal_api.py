@@ -124,7 +124,7 @@ class TestUsers:
         d = requests.delete(f"{BASE_URL}/api/auth/users/{uid}")
         assert d.status_code == 200
         # Orders use the shared public-access identity when running without credentials.
-        o = requests.post(f"{BASE_URL}/api/orders", json={"customer_name": "TEST_C", "items": [], "status": "Orçamento"})
+        o = requests.post(f"{BASE_URL}/api/orders", json={"customer_name": "TEST_C", "items": [], "type": "ORCAMENTO", "status": "Anotado"})
         assert o.status_code == 200 and o.json()["vendor_id"] == "public-access"
         CREATED["orders"].append(o.json()["id"])
 
@@ -339,6 +339,52 @@ class TestOrders:
         )
         assert response.status_code == 400
         assert "produto" in response.json()["detail"].lower()
+
+    def test_order_creation_business_validation(self, admin):
+        product = _prod(admin, "TEST_Validacao_Pedido", [{"size": "U", "stock": 10}])
+        item = {"product_id": product["id"], "name": product["name"], "size": "U", "qty": 1, "unit_price": 100}
+        cases = [
+            ({"items": [item]}, "cliente"),
+            ({"customer_name": "TEST_Validacao", "items": []}, "item"),
+            ({"customer_name": "TEST_Validacao", "items": [item], "type": "FOO"}, "tipo"),
+            ({"customer_name": "TEST_Validacao", "items": [item], "status": "Orçamento"}, "status"),
+            ({"customer_name": "TEST_Validacao", "items": [item], "payment": "Cheque"}, "pagamento"),
+            ({"customer_name": "TEST_Validacao", "items": [item], "discount": 150}, "desconto"),
+            ({"customer_name": "TEST_Validacao", "items": [{**item, "unit_price": 0}]}, "preço"),
+            ({"customer_name": "TEST_Validacao", "items": [{**item, "qty": 1.5}]}, "quantidade"),
+            ({"customer_name": "TEST_Validacao", "items": [{**item, "qty": 0}]}, "quantidade"),
+        ]
+        for payload, expected in cases:
+            response = admin.post(f"{BASE_URL}/api/orders", json=payload)
+            assert response.status_code == 422, (payload, response.text)
+            assert expected in response.json()["detail"].lower(), (payload, response.text)
+
+        # ORCAMENTO sem itens continua permitido.
+        quote = admin.post(
+            f"{BASE_URL}/api/orders",
+            json={"customer_name": "TEST_Validacao", "items": [], "type": "ORCAMENTO"},
+        )
+        assert quote.status_code == 200, quote.text
+        CREATED["orders"].append(quote.json()["id"])
+
+        # Update também valida desconto e quantidade fracionária.
+        created = admin.post(
+            f"{BASE_URL}/api/orders",
+            json={"customer_name": "TEST_Validacao", "items": [item]},
+        )
+        assert created.status_code == 200, created.text
+        order = created.json()
+        CREATED["orders"].append(order["id"])
+        bad_discount = admin.put(f"{BASE_URL}/api/orders/{order['id']}", json={"discount": 999})
+        assert bad_discount.status_code == 422, bad_discount.text
+        bad_qty = admin.put(
+            f"{BASE_URL}/api/orders/{order['id']}",
+            json={"items": [{**item, "qty": 2.5}]},
+        )
+        assert bad_qty.status_code == 422, bad_qty.text
+        # Update parcial de status continua funcionando.
+        ok = admin.put(f"{BASE_URL}/api/orders/{order['id']}", json={"status": "Separado"})
+        assert ok.status_code == 200, ok.text
 
     def test_novo_pedido_inicia_anotado_e_baixa_estoque_ao_separar(self, admin):
         product = _prod(admin, "TEST_Status_Separado", [{"size": "U", "stock": 4}])
