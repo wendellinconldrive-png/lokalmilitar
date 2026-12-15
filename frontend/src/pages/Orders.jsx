@@ -1583,7 +1583,7 @@ export default function Orders({ mode }) {
                       className="col-span-4 sm:col-span-5"
                       testid={`order-product-${i}`}
                     />
-                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>{ setItem(i,{size:e.target.value}); if (!isMobile && e.target.value) window.setTimeout(() => document.querySelector(`[data-testid="item-qty-${i}"]`)?.select(), 0); }} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
+                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>setItem(i,{size:e.target.value})} onKeyDown={e=>{ if (e.key === "Enter") { e.preventDefault(); if (!isMobile && e.currentTarget.value) document.querySelector(`[data-testid="item-qty-${i}"]`)?.select(); } }} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
                       <option value="">Tam</option>
                       {(prodById[it.product_id]?.sizes||[]).map(s=><option key={s.size} value={s.size}>{s.size} ({s.stock})</option>)}
                     </select>
