@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste, ChevronDown } from "lucide-react";
+import { Plus, Edit, Trash2, Printer, FileText, Truck, Check, Download, SlidersHorizontal, MessageCircle, ClipboardPaste, ChevronDown, Copy } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PrintOrderA4, { PrintOrder80mm } from "@/components/PrintOrder";
@@ -15,6 +15,7 @@ import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
 import { parseOrderMessage } from "@/lib/orderMessageParser";
+import { mergeDuplicateItems, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
@@ -82,6 +83,9 @@ export default function Orders({ mode }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [whatsappMessage, setWhatsappMessage] = useState("");
+  const [formError, setFormError] = useState("");
+  const initialFormSnapshot = useRef("");
+  const allowFormClose = useRef(false);
   const [messageParseIssues, setMessageParseIssues] = useState([]);
   const [printing, setPrinting] = useState(null);
   const [printingVendor, setPrintingVendor] = useState(null);
@@ -132,17 +136,60 @@ export default function Orders({ mode }) {
 
   const prodById = useMemo(()=>Object.fromEntries(products.map(p=>[p.id,p])),[products]);
 
+  const draftKey = orderDraftKey(user, mode);
   const openNew = useCallback(() => {
     const assignedVendor = vendors.find((vendor) => vendor.id === user?.vendor_id);
-    setWhatsappMessage("");
-    setMessageParseIssues([]);
-    setEditing({
+    const blank = {
       ...BLANK_ORDER,
       ...(isTrocas ? { type: "TROCA" } : {}),
       ...(assignedVendor ? { vendor_id: assignedVendor.id, vendor_name: assignedVendor.name } : {}),
-    });
+    };
+    let initial = blank;
+    let restoredWhatsapp = "";
+    try {
+      const draft = parseOrderDraft(window.localStorage.getItem(draftKey));
+      if (draft) {
+        initial = { ...blank, ...draft.editing };
+        restoredWhatsapp = draft.whatsappMessage || "";
+        toast.info("Rascunho do pedido restaurado. Confira os dados antes de salvar.");
+      }
+    } catch { /* localStorage indisponível: segue sem rascunho */ }
+    setWhatsappMessage(restoredWhatsapp);
+    setMessageParseIssues([]);
+    setFormError("");
+    allowFormClose.current = false;
+    initialFormSnapshot.current = JSON.stringify(blank);
+    setEditing(initial);
     setOpen(true);
-  }, [vendors, user?.vendor_id, isTrocas]);
+  }, [vendors, user?.vendor_id, isTrocas, draftKey]);
+  const formIsDirty = open && editing
+    && JSON.stringify(editing) !== initialFormSnapshot.current;
+  // Rascunho automático apenas para pedido novo (nunca edição).
+  useEffect(() => {
+    if (!open || !editing || editing.id) return undefined;
+    const timer = window.setTimeout(() => {
+      try {
+        if (JSON.stringify(editing) === initialFormSnapshot.current && !whatsappMessage) {
+          window.localStorage.removeItem(draftKey);
+        } else {
+          window.localStorage.setItem(draftKey, JSON.stringify({
+            savedAt: Date.now(), editing, whatsappMessage,
+          }));
+        }
+      } catch { /* sem localStorage, sem rascunho */ }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [open, editing, whatsappMessage, draftKey]);
+  const handleSheetOpenChange = (nextOpen) => {
+    if (!nextOpen && formIsDirty && !allowFormClose.current) {
+      const message = editing?.id
+        ? "Fechar sem salvar as alterações deste pedido?"
+        : "Fechar sem salvar? O rascunho fica guardado neste aparelho e volta ao abrir um novo pedido.";
+      if (!window.confirm(message)) return;
+    }
+    allowFormClose.current = false;
+    setOpen(nextOpen);
+  };
   const readWhatsAppMessage = () => {
     const result = parseOrderMessage(whatsappMessage, customers, products);
     setMessageParseIssues(result.issues);
@@ -154,7 +201,7 @@ export default function Orders({ mode }) {
       ...current,
       customer_id: result.customer?.id || "",
       customer_name: result.customer?.name || "",
-      items: result.items,
+      items: mergeDuplicateItems(result.items).items,
     }));
     toast.success(`${result.items.length} item(ns) montado(s). Confira cliente, produtos, tamanhos e quantidades antes de salvar.`);
   };
@@ -252,7 +299,14 @@ export default function Orders({ mode }) {
     .filter((order) => selectedOrderIds.includes(order.id))
     .map((order) => order.id);
   const allVisibleSelected = shownOrders.length > 0 && selectedVisibleOrderIds.length === shownOrders.length;
-  const openEdit = (o) => { setEditing(JSON.parse(JSON.stringify(o))); setOpen(true); };
+  const openEdit = (o) => {
+    const copy = JSON.parse(JSON.stringify(o));
+    initialFormSnapshot.current = JSON.stringify(copy);
+    allowFormClose.current = false;
+    setFormError("");
+    setEditing(copy);
+    setOpen(true);
+  };
   useEffect(() => {
     setSelectedOrderIds([]);
   }, [
@@ -291,7 +345,7 @@ export default function Orders({ mode }) {
 
   const addItem = useCallback(() => setEditing((current) => current && ({
     ...current,
-    items: [...current.items, { product_id: "", name: "", size: "", qty: "", unit_price: 0 }],
+    items: [...current.items, { product_id: "", name: "", size: "", qty: 1, unit_price: 0 }],
   })), []);
   useEffect(() => {
     if (!open) return undefined;
@@ -316,7 +370,37 @@ export default function Orders({ mode }) {
     productSearch.focus();
   }, [open, editing?.items?.length]);
   const setItem = (i, patch) => setEditing(e => {
-    const items = [...e.items]; items[i] = { ...items[i], ...patch }; return { ...e, items };
+    const items = [...e.items];
+    items[i] = { ...items[i], ...patch };
+    // Mescla produto+tamanho repetidos somando quantidades (preço da 1ª linha).
+    if ((patch.size || patch.product_id) && items[i].product_id && items[i].size) {
+      const duplicateIndex = items.findIndex((item, index) => index !== i
+        && item.product_id === items[i].product_id && item.size === items[i].size);
+      if (duplicateIndex !== -1) {
+        items[duplicateIndex] = {
+          ...items[duplicateIndex],
+          qty: Number(items[duplicateIndex].qty || 0) + Number(items[i].qty || 0),
+        };
+        items.splice(i, 1);
+        toast.info("Item repetido mesclado: quantidades somadas na mesma linha.");
+      }
+    }
+    return { ...e, items };
+  });
+  const duplicateItem = (i) => setEditing(e => {
+    const source = e.items[i];
+    if (!source) return e;
+    if (source.product_id && source.size) {
+      // Duplicar produto+tamanho já existente soma 1 na própria linha.
+      const items = e.items.map((item, index) => (index === i
+        ? { ...item, qty: Number(item.qty || 0) + 1 }
+        : item));
+      toast.info("Quantidade somada na mesma linha (produto e tamanho iguais).");
+      return { ...e, items };
+    }
+    const items = [...e.items];
+    items.splice(i + 1, 0, { ...source, size: "" });
+    return { ...e, items };
   });
   const addReturnItem = (key) => setEditing(e => ({ ...e, [key]:[...(e[key]||[]), { product_id:"", name:"", size:"", qty:1, reason:"" }] }));
   const dismantlingInfo = (item, index) => {
@@ -345,38 +429,93 @@ export default function Orders({ mode }) {
   };
 
   const save = () => withSubmitLock("save-order", async () => {
+    const fail = (message, selector) => {
+      setFormError(message);
+      toast.error(message);
+      if (selector) {
+        window.setTimeout(() => document.querySelector(selector)?.focus(), 0);
+      }
+      return undefined;
+    };
     try {
-      if (!editing.customer_name && !editing.customer_id) return toast.error("Informe o cliente");
-      if (editing.items.length === 0 && editing.type==="VENDA") return toast.error("Adicione ao menos 1 item");
+      setFormError("");
+      if (!editing.customer_name?.trim() && !editing.customer_id) {
+        return fail("Informe o cliente", '[data-testid="order-customer-search"]');
+      }
+      if (editing.items.length === 0 && editing.type === "VENDA") {
+        return fail("Adicione ao menos 1 item", '[data-testid="add-order-item"]');
+      }
       const emptyProductIndex = editing.items.findIndex((item) => !item.product_id);
       if (emptyProductIndex !== -1) {
-        return toast.error(`Selecione um produto ou remova o item ${emptyProductIndex + 1}`);
+        return fail(`Selecione um produto ou remova o item ${emptyProductIndex + 1}`, `[data-testid="order-product-${emptyProductIndex}"]`);
       }
-      const invalidQuantityIndex = editing.items.findIndex((item) => !Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0);
+      const invalidQuantityIndex = editing.items.findIndex(
+        (item) => !Number.isInteger(Number(item.qty)) || Number(item.qty) <= 0,
+      );
       if (invalidQuantityIndex !== -1) {
-        return toast.error(`Informe uma quantidade maior que zero para o item ${invalidQuantityIndex + 1}`);
+        return fail(`Informe uma quantidade inteira maior que zero para o item ${invalidQuantityIndex + 1}`, `[data-testid="item-qty-${invalidQuantityIndex}"]`);
       }
-      const invalidItemSize = editing.items.some((item) => {
+      if (editing.type === "VENDA") {
+        const zeroPriceIndex = editing.items.findIndex((item) => !(Number(item.unit_price) > 0));
+        if (zeroPriceIndex !== -1) {
+          return fail(`Informe um preço unitário maior que zero para o item ${zeroPriceIndex + 1}`, `[data-testid="item-price-${zeroPriceIndex}"]`);
+        }
+      }
+      const invalidSizeIndex = editing.items.findIndex((item) => {
         const sizes = prodById[item.product_id]?.sizes || [];
         return sizes.length > 0 && !sizes.some((size) => size.size === item.size);
       });
-      if (invalidItemSize) return toast.error("Selecione um tamanho cadastrado para todos os produtos");
-      if (editing.type !== "VENDA" && !editing.avulsa && !editing.original_order_id)
-        return toast.error("Vincule a um pedido ou marque Avulsa");
+      if (invalidSizeIndex !== -1) {
+        return fail("Selecione um tamanho cadastrado para todos os produtos", `[data-testid="item-size-${invalidSizeIndex}"]`);
+      }
+      const totals = orderTotals(editing.items, editing.discount);
+      if (totals.discountExceedsSubtotal) {
+        return fail("O desconto não pode ser maior que o subtotal do pedido", '[data-testid="order-discount"]');
+      }
+      if (editing.type !== "VENDA" && editing.type !== "ORCAMENTO" && !editing.avulsa && !editing.original_order_id) {
+        return fail("Vincule a um pedido ou marque Avulsa");
+      }
       const emptyReturnIndex = (editing.returned_items || []).findIndex((item) => !item.product_id);
       if (emptyReturnIndex !== -1) {
-        return toast.error(`Selecione um produto ou remova o item devolvido ${emptyReturnIndex + 1}`);
+        return fail(`Selecione um produto ou remova o item devolvido ${emptyReturnIndex + 1}`, `[data-testid="returned-product-${emptyReturnIndex}"]`);
       }
       const invalidReturnSize = (editing.returned_items || []).some((item) => {
         if (!item.product_id) return false;
         const sizes = prodById[item.product_id]?.sizes || [];
         return sizes.length > 0 && !sizes.some((size) => size.size === item.size);
       });
-      if (invalidReturnSize) return toast.error("Selecione um tamanho cadastrado para o produto devolvido");
-      if (editing.id) await api.put(`/orders/${editing.id}`, editing);
-      else await api.post("/orders", editing);
-      toast.success("Pedido salvo"); setOpen(false); load();
-    } catch (e) { toast.error(e.response?.data?.detail || "Erro"); }
+      if (invalidReturnSize) return fail("Selecione um tamanho cadastrado para o produto devolvido");
+      const payload = { ...editing, items: mergeDuplicateItems(editing.items).items };
+      const response = editing.id
+        ? await api.put(`/orders/${editing.id}`, payload)
+        : await api.post("/orders", payload);
+      const savedOrder = response.data;
+      try { window.localStorage.removeItem(draftKey); } catch { /* ignore */ }
+      allowFormClose.current = true;
+      setOpen(false);
+      toast.success(editing.id ? "Pedido salvo" : `Pedido #${savedOrder?.number ?? ""} criado`, {
+        action: savedOrder?.id
+          ? { label: "Imprimir / WhatsApp", onClick: () => doPrint(savedOrder, "a4") }
+          : undefined,
+        cancel: { label: "Novo pedido", onClick: () => openNew() },
+      });
+      // Atualiza só o que o salvamento pode ter mudado.
+      try {
+        const [ordersResponse, productsResponse, customersResponse] = await Promise.all([
+          api.get("/orders"), api.get("/products"), api.get("/customers"),
+        ]);
+        setOrders(ordersResponse.data);
+        setProducts(productsResponse.data);
+        setCustomers(customersResponse.data);
+        setOrdersLoaded(true);
+      } catch {
+        load();
+      }
+    } catch (e) {
+      const message = e.response?.data?.detail || "Erro";
+      setFormError(message);
+      toast.error(message);
+    }
   });
 
   const changeOrderStatus = async (order, status, options = {}) => {
@@ -1371,7 +1510,7 @@ export default function Orders({ mode }) {
       </Dialog>
 
       {/* Editor Sheet */}
-      <Sheet open={open} onOpenChange={setOpen}>
+      <Sheet open={open} onOpenChange={handleSheetOpenChange}>
         <SheetContent
           className="w-full md:max-w-4xl overflow-y-auto"
           onKeyDown={(event) => {
@@ -1410,32 +1549,7 @@ export default function Orders({ mode }) {
                   )}
                 </details>
               )}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <label><div className="text-[11px] font-mono text-neutral-500">Tipo</div>
-                  <select className="input" value={editing.type} onChange={e=>setEditing({...editing, type:e.target.value})}>
-                    <option>VENDA</option><option>TROCA</option><option>DEVOLUCAO</option><option>ORCAMENTO</option>
-                  </select></label>
-                <label><div className="text-[11px] font-mono text-neutral-500">Status</div>
-                  <select className="input" value={editing.status} disabled={!isAdmin && ["Entregue", "Retirado"].includes(editing.status)} onChange={e=>setEditing({...editing, status:e.target.value})}>
-                    {editableOrderStatuses.map((status) => <option key={status}>{status}</option>)}
-                    {["Entregue", "Retirado"].includes(editing.status) && <option>{editing.status}</option>}
-                    {!editableOrderStatuses.includes(editing.status) && !["Entregue", "Retirado"].includes(editing.status) && <option disabled>{editing.status}</option>}
-                  </select></label>
-                <label><div className="text-[11px] font-mono text-neutral-500">Pagamento</div>
-                  <select className="input" value={editing.payment} onChange={e=>setEditing({...editing, payment:e.target.value})}>
-                    <option>PIX</option><option>Dinheiro</option><option>Cartão</option><option>Prazo</option>
-                  </select></label>
-                <label><div className="text-[11px] font-mono text-neutral-500">Desconto (R$)</div>
-                  <input type="number" step="0.01" className="input" value={editing.discount} onChange={e=>setEditing({...editing, discount:Number(e.target.value)})}/>
-                </label>
-              </div>
-              {!["Entregue", "Retirado"].includes(editing.status) && (
-                <p className="text-xs text-neutral-600">
-                  Anotado não altera o estoque. Separado compromete os itens; Entregue/Retirado mantém a baixa e registra devoluções. Cancelado estorna as movimentações de estoque.
-                </p>
-              )}
-
-              <label className="block"><div className="text-[11px] font-mono text-neutral-500">Cliente</div>
+              <label className="block"><div className="text-[11px] font-mono text-neutral-500">Cliente *</div>
                 <CustomerSearchSelect
                   customers={customers}
                   value={editing.customer_id || ""}
@@ -1448,35 +1562,10 @@ export default function Orders({ mode }) {
                 {!editing.customer_id && <input className="input mt-2" placeholder="Nome livre (sem cadastro)" value={editing.customer_name} onChange={e=>setEditing({...editing, customer_name:e.target.value})}/>}
               </label>
 
-              <label><div className="text-[11px] font-mono text-neutral-500">Vendedor</div>
-                <select className="input" value={editing.vendor_id||""} disabled={user?.role === "vendedor" && !!user.vendor_id} onChange={e=>{
-                  const v = vendors.find(x=>x.id===e.target.value);
-                  setEditing({...editing, vendor_id:e.target.value, vendor_name:v?.name||""});
-                }} data-testid="order-vendor">
-                  <option value="">— Usuário logado —</option>
-                  {vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
-                </select>
-              </label>
-
-              {editing.type!=="VENDA" && editing.type!=="ORCAMENTO" && (
-                <div className="border p-2 bg-amber-50">
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={!!editing.avulsa} onChange={e=>setEditing({...editing, avulsa:e.target.checked})}/>
-                    Troca/Devolução avulsa sem pedido de origem
-                  </label>
-                  {!editing.avulsa && (
-                    <select className="input mt-2" value={editing.original_order_id||""} onChange={e=>setEditing({...editing, original_order_id:e.target.value})}>
-                      <option value="">— Pedido de origem —</option>
-                      {orders.filter(o=>o.type==="VENDA").map(o=><option key={o.id} value={o.id}>#{o.number} - {o.customer_name}</option>)}
-                    </select>
-                  )}
-                </div>
-              )}
-
               {/* Items */}
               <div>
                 <div className="flex items-center justify-between">
-                  <div className="font-head text-sm">Itens</div>
+                  <div className="font-head text-sm">Itens{editing.type === "VENDA" ? " *" : ""}</div>
                   <button type="button" className="text-xs underline" onClick={addItem} title="Atalho: Ctrl + Mais (+)" data-testid="add-order-item">
                     + Produto <span className="ml-1 text-[10px] text-neutral-500">Ctrl + Mais (+)</span>
                   </button>
@@ -1494,20 +1583,21 @@ export default function Orders({ mode }) {
                       className="col-span-4 sm:col-span-5"
                       testid={`order-product-${i}`}
                     />
-                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>setItem(i,{size:e.target.value})} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
+                    <select className="input col-span-2 sm:col-span-2" value={it.size||""} onChange={e=>{ setItem(i,{size:e.target.value}); if (!isMobile && e.target.value) window.setTimeout(() => document.querySelector(`[data-testid="item-qty-${i}"]`)?.select(), 0); }} data-testid={`item-size-${i}`} aria-label={`Tamanho do item ${i + 1}`}>
                       <option value="">Tam</option>
                       {(prodById[it.product_id]?.sizes||[]).map(s=><option key={s.size} value={s.size}>{s.size} ({s.stock})</option>)}
                     </select>
                     <label className="col-span-2 sm:col-span-2 min-w-0">
                       <span className="block text-[10px] leading-tight text-neutral-600 mb-1">Quantidade</span>
-                      <input className="input" type="number" min="1" step="1" value={it.qty ?? ""} onChange={e=>setItem(i,{qty:e.target.value})} aria-label={`Quantidade do item ${i + 1}`}/>
+                      <input className="input" type="number" min="1" step="1" inputMode="numeric" value={it.qty ?? ""} onChange={e=>setItem(i,{qty:e.target.value})} aria-label={`Quantidade do item ${i + 1}`} data-testid={`item-qty-${i}`}/>
                     </label>
-                    <label className="col-span-2 sm:col-span-3 min-w-0">
+                    <label className="col-span-2 sm:col-span-2 min-w-0">
                       <span className="block text-[10px] leading-tight text-neutral-600 mb-1">Valor unitário (R$)</span>
-                      <input className="input" type="number" min="0" step="0.01" value={it.unit_price} onChange={e=>setItem(i,{unit_price:Number(e.target.value)})} aria-label={`Valor unitário do item ${i + 1} em reais`}/>
+                      <input className="input" type="number" min="0" step="0.01" inputMode="decimal" value={it.unit_price} onChange={e=>setItem(i,{unit_price:Number(e.target.value)})} aria-label={`Valor unitário do item ${i + 1} em reais`} data-testid={`item-price-${i}`}/>
                     </label>
                     <div className="col-span-2 sm:col-span-2 text-xs text-right" aria-label={`Subtotal do item ${i + 1}`}>Subtotal: {formatBRL(it.qty*it.unit_price)}</div>
-                    <button type="button" className="col-span-2 sm:col-span-1 text-red-700" onClick={()=>setEditing(current=>({...current, items:current.items.filter((_,x)=>x!==i)}))} aria-label={`Remover item ${i + 1}`} title="Remover este produto" data-testid={`remove-order-item-${i}`}><Trash2 size={14}/></button>
+                    <button type="button" className="col-span-1 sm:col-span-1 text-neutral-700" onClick={()=>duplicateItem(i)} aria-label={`Duplicar item ${i + 1}`} title="Duplicar linha (outro tamanho ou +1 na mesma linha)" data-testid={`duplicate-order-item-${i}`}><Copy size={14}/></button>
+                    <button type="button" className="col-span-1 sm:col-span-1 text-red-700" onClick={()=>setEditing(current=>({...current, items:current.items.filter((_,x)=>x!==i)}))} aria-label={`Remover item ${i + 1}`} title="Remover este produto" data-testid={`remove-order-item-${i}`}><Trash2 size={14}/></button>
                       {(() => {
                         const info = dismantlingInfo(it, i);
                         if (!info) return null;
@@ -1526,6 +1616,60 @@ export default function Orders({ mode }) {
                     </div>
                 ))}
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label><div className="text-[11px] font-mono text-neutral-500">Pagamento</div>
+                  <select className="input" value={editing.payment} onChange={e=>setEditing({...editing, payment:e.target.value})}>
+                    <option>PIX</option><option>Dinheiro</option><option>Cartão</option><option>Prazo</option>
+                  </select></label>
+                <label><div className="text-[11px] font-mono text-neutral-500">Desconto (R$)</div>
+                  <input type="number" step="0.01" min="0" className="input" value={editing.discount} onChange={e=>setEditing({...editing, discount:Number(e.target.value)})} data-testid="order-discount" aria-invalid={orderTotals(editing.items, editing.discount).discountExceedsSubtotal}/>
+                </label>
+              </div>
+              {orderTotals(editing.items, editing.discount).discountExceedsSubtotal && (
+                <p className="text-xs text-red-700" role="alert">O desconto não pode ser maior que o subtotal ({formatBRL(orderTotals(editing.items, editing.discount).subtotal)}).</p>
+              )}
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <label><div className="text-[11px] font-mono text-neutral-500">Tipo</div>
+                  <select className="input" value={editing.type} onChange={e=>setEditing({...editing, type:e.target.value})}>
+                    <option>VENDA</option><option>TROCA</option><option>DEVOLUCAO</option><option>ORCAMENTO</option>
+                  </select></label>
+                <label><div className="text-[11px] font-mono text-neutral-500">Status</div>
+                  <select className="input" value={editing.status} disabled={!isAdmin && ["Entregue", "Retirado"].includes(editing.status)} onChange={e=>setEditing({...editing, status:e.target.value})}>
+                    {editableOrderStatuses.map((status) => <option key={status}>{status}</option>)}
+                    {["Entregue", "Retirado"].includes(editing.status) && <option>{editing.status}</option>}
+                    {!editableOrderStatuses.includes(editing.status) && !["Entregue", "Retirado"].includes(editing.status) && <option disabled>{editing.status}</option>}
+                  </select></label>
+<label><div className="text-[11px] font-mono text-neutral-500">Vendedor</div>
+                <select className="input" value={editing.vendor_id||""} disabled={user?.role === "vendedor" && !!user.vendor_id} onChange={e=>{
+                  const v = vendors.find(x=>x.id===e.target.value);
+                  setEditing({...editing, vendor_id:e.target.value, vendor_name:v?.name||""});
+                }} data-testid="order-vendor">
+                  <option value="">— Usuário logado —</option>
+                  {vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
+                </select>
+              </label>
+              </div>
+              {!["Entregue", "Retirado"].includes(editing.status) && (
+                <p className="text-xs text-neutral-600">
+                  Anotado não altera o estoque. Separado compromete os itens; Entregue/Retirado mantém a baixa e registra devoluções. Cancelado estorna as movimentações de estoque.
+                </p>
+              )}
+
+              {editing.type!=="VENDA" && editing.type!=="ORCAMENTO" && (
+                <div className="border p-2 bg-amber-50">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={!!editing.avulsa} onChange={e=>setEditing({...editing, avulsa:e.target.checked})}/>
+                    Troca/Devolução avulsa sem pedido de origem
+                  </label>
+                  {!editing.avulsa && (
+                    <select className="input mt-2" value={editing.original_order_id||""} onChange={e=>setEditing({...editing, original_order_id:e.target.value})}>
+                      <option value="">— Pedido de origem —</option>
+                      {orders.filter(o=>o.type==="VENDA").map(o=><option key={o.id} value={o.id}>#{o.number} - {o.customer_name}</option>)}
+                    </select>
+                  )}
+                </div>
+              )}
 
               {/* Returns inside order */}
               <details className="border p-2">
@@ -1579,13 +1723,17 @@ export default function Orders({ mode }) {
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-3">
-                <div className="font-head text-lg">Total: {formatBRL(editing.items.reduce((s,i)=>s+i.qty*i.unit_price,0) - (editing.discount||0))}</div>
+              {formError && (
+                <p className="border border-red-300 bg-red-50 p-2 text-sm text-red-900" role="alert" data-testid="order-form-error">{formError}</p>
+              )}
+              <div className="sticky bottom-0 z-10 -mx-6 -mb-6 flex flex-wrap items-center justify-between gap-2 border-t bg-background/95 px-6 py-3 backdrop-blur">
+                <div className="text-sm" aria-live="polite">
+                  <div>Subtotal: {formatBRL(orderTotals(editing.items, editing.discount).subtotal)} · Desconto: {formatBRL(orderTotals(editing.items, editing.discount).discount)} · {orderTotals(editing.items, editing.discount).pieces} peça(s)</div>
+                  <div className="font-head text-lg">Total: {formatBRL(orderTotals(editing.items, editing.discount).total)}</div>
+                </div>
                 <div className="flex gap-2">
                   {editing.id && (
-                    <>
-                      <button className="lm-btn lm-btn-dark" onClick={()=>doPrint(editing,"a4")} data-testid="sheet-print"><Printer size={13}/>Imprimir / PDF</button>
-                    </>
+                    <button className="lm-btn lm-btn-dark" onClick={()=>doPrint(editing,"a4")} data-testid="sheet-print"><Printer size={13}/>Imprimir / PDF</button>
                   )}
                   <button className="lokal-btn-primary" onClick={save} disabled={isPending("save-order")} data-testid="save-order">
                     {isPending("save-order") ? "SALVANDO..." : "SALVAR"}

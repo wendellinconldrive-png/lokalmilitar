@@ -2250,6 +2250,66 @@ async def update_order_number_sequence(
     )
     return {"current_number": await _current_order_number()}
 
+ORDER_TYPES = ("VENDA", "TROCA", "DEVOLUCAO", "ORCAMENTO")
+ORDER_STATUSES = ("Anotado", "Separado", "Entregue", "Retirado", "Cancelado")
+ORDER_PAYMENTS = ("PIX", "Dinheiro", "Cartão", "Prazo")
+
+def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = None):
+    """Business validation for order create/update.
+
+    On update, legacy values already stored (e.g. status "Orçamento") and
+    legacy orders missing customer/items are tolerated when the request does
+    not touch those fields, so status-only updates keep working; anything
+    the request itself sets must be valid.
+    """
+    creating = old is None
+
+    def field_touched(field):
+        return creating or field in payload
+
+    order_type = order.get("type") or "VENDA"
+    if field_touched("type") and order_type not in ORDER_TYPES:
+        raise HTTPException(422, f"Tipo de pedido inválido: {order_type}")
+    status = order.get("status") or "Anotado"
+    if field_touched("status") and status not in ORDER_STATUSES:
+        raise HTTPException(422, f"Status de pedido inválido: {status}")
+    payment = order.get("payment") or "PIX"
+    if field_touched("payment") and payment not in ORDER_PAYMENTS:
+        raise HTTPException(422, f"Forma de pagamento inválida: {payment}")
+
+    customer_name = str(order.get("customer_name") or "").strip()
+    if (creating or "customer_id" in payload or "customer_name" in payload) \
+            and not order.get("customer_id") and not customer_name:
+        raise HTTPException(422, "Informe o cliente do pedido")
+
+    items = order.get("items") or []
+    if order_type == "VENDA" and (creating or "items" in payload or "type" in payload) and not items:
+        raise HTTPException(422, "Adicione ao menos 1 item ao pedido de venda")
+
+    if creating or "items" in payload:
+        for item in items:
+            try:
+                quantity = float(item.get("qty", 1))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "A quantidade dos itens deve ser um número inteiro maior que zero")
+            if not math.isfinite(quantity) or quantity <= 0 or quantity != int(quantity):
+                raise HTTPException(422, "A quantidade dos itens deve ser um número inteiro maior que zero")
+            if order_type == "VENDA":
+                try:
+                    unit_price = float(item.get("unit_price", 0))
+                except (TypeError, ValueError):
+                    raise HTTPException(422, "Informe o preço unitário dos itens da venda")
+                if not math.isfinite(unit_price) or unit_price <= 0:
+                    raise HTTPException(422, "Informe um preço unitário maior que zero para os itens da venda")
+
+    subtotal = money(sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items))
+    discount = money(order.get("discount", 0))
+    if not math.isfinite(discount) or discount < 0:
+        raise HTTPException(422, "O desconto deve ser um valor não negativo")
+    if discount > subtotal and (creating or "discount" in payload or "items" in payload):
+        raise HTTPException(422, "O desconto não pode ser maior que o subtotal do pedido")
+    return subtotal
+
 async def _validate_order_stock(order: dict):
     items = order.get("items", []) + order.get("returned_items", [])
     product_ids = list(dict.fromkeys(item.get("product_id") for item in items if item.get("product_id")))
@@ -2670,6 +2730,7 @@ async def create_order(payload: dict, user: dict = Depends(get_current_user)):
         assigned_vendor = await db.vendors.find_one({"id": assigned_vendor_id}, {"_id": 0, "name": 1})
         if not assigned_vendor:
             raise HTTPException(400, "O vendedor vinculado a este usuário não existe mais")
+    _validate_order_payload(payload, payload)
     if payload.get("items") or payload.get("returned_items"):
         await _validate_order_stock(payload)
     if payload.get("items"):
@@ -2749,6 +2810,7 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
     payload.pop("fulfilled_at", None)
     payload.pop("separated_at", None)
     payload.pop("stock_applied", None)
+    _validate_order_payload({**old, **payload}, payload, old=old)
     items = payload.get("items", old.get("items", []))
     subtotal = money(sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items))
     for it in items:
