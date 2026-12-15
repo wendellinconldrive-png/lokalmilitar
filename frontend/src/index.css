@@ -160,6 +160,8 @@ h1, h2, h3 { color: var(--title-color); }
   transition: border-color 120ms ease;
 }
 .lm-search-input { padding-left: 2.5rem; }
+.lm-grade-qty { color: #111111 !important; background-color: #FFFFFF !important; -webkit-text-fill-color: #111111; }
+.lm-grade-qty::placeholder { color: #9CA3AF; -webkit-text-fill-color: #9CA3AF; opacity: 1; }
 .lokal-panel input:not([type="color"]), .lokal-panel select, .lokal-panel textarea {
   background-color: var(--input-bg);
   color: var(--input-text);

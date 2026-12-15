@@ -1713,15 +1713,16 @@ export default function Orders({ mode }) {
                             <label key={sizeInfo.size} className="min-w-0">
                               <span className="block text-[11px] font-semibold">{sizeInfo.size} <span className="font-normal text-neutral-500">({sizeInfo.stock})</span></span>
                               <input
-                                className="input mt-1"
-                                type="number" min="0" step="1" inputMode="numeric"
+                                className="input lm-grade-qty mt-1 text-center text-base font-semibold"
+                                style={{ color: "#111111", backgroundColor: "#FFFFFF", paddingLeft: 4, paddingRight: 4 }}
+                                type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off"
                                 value={gradeDraft.quantities[sizeInfo.size] ?? ""}
                                 placeholder="0"
                                 aria-label={`Quantidade tamanho ${sizeInfo.size}`}
                                 data-testid={`grade-qty-${it.product_id}-${sizeIndex}`}
                                 onChange={(event) => setGradeDraft((current) => current && ({
                                   ...current,
-                                  quantities: { ...current.quantities, [sizeInfo.size]: event.target.value },
+                                  quantities: { ...current.quantities, [sizeInfo.size]: event.target.value.replace(/\D/g, "") },
                                 }))}
                                 onKeyDown={(event) => {
                                   if (event.key !== "Enter") return;
