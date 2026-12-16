@@ -14,8 +14,8 @@ import {
   stockShareFileName,
   stockShareMessage,
   stockShareSizes,
-  stockShareTotal,
 } from "@/lib/productStockShare";
+import { LOGO_DATA_URL } from "@/lib/logoData";
 
 const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
@@ -159,9 +159,8 @@ function MontarDialog({ product, onClose, onDone, byId }) {
 
 // Card oculto (fora da tela) capturado como JPEG para o cliente ver a grade.
 // Só tamanhos/quantidades: sem custo, comissão, estoque mínimo ou preço.
-function ProductStockShareCard({ product, meta, includePhoto, generatedAt, captureRef }) {
+function ProductStockShareCard({ product, includePhoto, generatedAt, captureRef }) {
   const sizes = stockShareSizes(product);
-  const total = stockShareTotal(product);
   const columns = sizes.length <= 2 ? 2 : 3;
   return (
     <div
@@ -171,15 +170,12 @@ function ProductStockShareCard({ product, meta, includePhoto, generatedAt, captu
         fontFamily: "Arial, Helvetica, sans-serif", padding: "0 0 40px",
       }}
     >
-      <div style={{ background: "#111111", color: "#ffffff", padding: "28px 48px" }}>
-        <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: 2 }}>
-          LOKAL <span style={{ color: "#9db45c" }}>MILITAR</span>
-        </div>
-        <div style={{ fontSize: 19, color: "#d8d8d8", marginTop: 4 }}>Grade e estoque do produto</div>
+      <div style={{ background: "#111111", padding: "24px 48px" }}>
+        <img src={LOGO_DATA_URL} alt="Lokal Militar" style={{ width: "80%", display: "block", margin: "0 auto" }} />
       </div>
-      <div style={{ padding: "36px 48px 0" }}>
+      <div style={{ padding: "32px 48px 0" }}>
+        <div style={{ fontSize: 19, color: "#555555", marginBottom: 6 }}>Grade e estoque do produto</div>
         <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1.15 }}>{product.name}</div>
-        {meta && <div style={{ fontSize: 22, color: "#555555", marginTop: 10 }}>{meta}</div>}
         {includePhoto && product.photo_url && (
           <img
             src={product.photo_url}
@@ -201,6 +197,7 @@ function ProductStockShareCard({ product, meta, includePhoto, generatedAt, captu
                 style={{
                   border: `2px solid ${item.soldOut ? "#d8d2c4" : "#4B5320"}`,
                   borderRadius: 16, padding: "20px 12px", textAlign: "center",
+                  display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
                   background: item.soldOut ? "#f0ece1" : "#ffffff",
                 }}
               >
@@ -208,23 +205,14 @@ function ProductStockShareCard({ product, meta, includePhoto, generatedAt, captu
                 {item.soldOut ? (
                   <div style={{ fontSize: 24, fontWeight: 700, color: "#b3261e", marginTop: 8 }}>Esgotado</div>
                 ) : (
-                  <div style={{ fontSize: 40, fontWeight: 800, color: "#4B5320", marginTop: 4 }}>
-                    {item.qty}<span style={{ fontSize: 20, fontWeight: 600, color: "#555555" }}> un</span>
+                  <div style={{ fontSize: 30, fontWeight: 800, color: "#4B5320", marginTop: 8, lineHeight: 1 }}>
+                    {item.qty}<span style={{ fontSize: 18, fontWeight: 600, color: "#555555" }}> un</span>
                   </div>
                 )}
               </div>
             ))}
           </div>
         )}
-        <div
-          style={{
-            marginTop: 32, background: "#4B5320", color: "#ffffff", borderRadius: 16,
-            padding: "20px 28px", display: "flex", justifyContent: "space-between", alignItems: "center",
-          }}
-        >
-          <span style={{ fontSize: 26, fontWeight: 700 }}>Total em estoque</span>
-          <span style={{ fontSize: 40, fontWeight: 800 }}>{total} peças</span>
-        </div>
         <div style={{ fontSize: 19, color: "#777777", marginTop: 24, textAlign: "center" }}>
           {formatStockShareTimestamp(generatedAt)} · estoque sujeito a alteração
         </div>
@@ -341,10 +329,8 @@ export default function Products() {
     if (sharingProductId) return;
     setSharingProductId(product.id);
     try {
-      const meta = [product.sku, catName(product.category_id), categories.find((c) => c.id === product.subcategory_id)?.name, product.color, product.brand]
-        .filter((value) => value && value !== "-").join(" · ");
       const includePhoto = await canUsePhotoInJpeg(product.photo_url);
-      const target = { product, meta, includePhoto, generatedAt: new Date() };
+      const target = { product, includePhoto, generatedAt: new Date() };
       setShareTarget(target);
       await new Promise((resolve) => window.requestAnimationFrame(
         () => window.requestAnimationFrame(resolve),
@@ -607,7 +593,6 @@ export default function Products() {
         >
           <ProductStockShareCard
             product={shareTarget.product}
-            meta={shareTarget.meta}
             includePhoto={shareTarget.includePhoto}
             generatedAt={shareTarget.generatedAt}
             captureRef={shareTargetRef}
