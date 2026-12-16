@@ -61,13 +61,13 @@ export default function Orders({ mode }) {
   const [loadingPrintOrderId, setLoadingPrintOrderId] = useState("");
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
   const [expandedOrderIds, setExpandedOrderIds] = useState([]);
-  const [orderFilterMode, setOrderFilterMode] = useState(isTrocas ? "today_and_separated" : "all");
+  const [orderFilterMode, setOrderFilterMode] = useState("today_and_separated");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
   const [filterCustomer, setFilterCustomer] = useState("");
   const deferredFilterCustomer = useDeferredValue(filterCustomer);
   const [filterOrderNumber, setFilterOrderNumber] = useState("");
-  const [filterStatus, setFilterStatus] = useState(isTrocas ? "" : "not_completed");
+  const [filterStatus, setFilterStatus] = useState("");
   const [filterWhatsapp, setFilterWhatsapp] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
   const [filtersDialogOpen, setFiltersDialogOpen] = useState(false);
@@ -204,11 +204,11 @@ export default function Orders({ mode }) {
   }, [location.hash, location.pathname, location.search, navigate, newOrderShortcut, openNew]);
   const today = localDateValue();
   const activeOrderFilterCount = [filterCustomer, filterStatus, filterDateFrom, filterDateTo, filterOrderNumber, filterWhatsapp].filter(Boolean).length
-    + (orderFilterMode !== "all" ? 1 : 0);
+    + (orderFilterMode !== "today_and_separated" ? 1 : 0);
   const clearOrderFilters = () => {
     setFilterCustomer(""); setFilterStatus("");
     setFilterDateFrom(""); setFilterDateTo(""); setFilterOrderNumber(""); setFilterWhatsapp("");
-    setOrderFilterMode("all");
+    setOrderFilterMode("today_and_separated");
   };
   const applyPeriodShortcut = (days) => {
     const end = new Date();
