@@ -1,14 +1,21 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search } from "lucide-react";
+import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search, Share2, Loader2 } from "lucide-react";
 import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { getMountableQuantity, getMountableSizes } from "@/lib/mountableProducts";
+import {
+  formatStockShareTimestamp,
+  stockShareFileName,
+  stockShareMessage,
+  stockShareSizes,
+  stockShareTotal,
+} from "@/lib/productStockShare";
 
 const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
@@ -150,6 +157,82 @@ function MontarDialog({ product, onClose, onDone, byId }) {
   );
 }
 
+// Card oculto (fora da tela) capturado como JPEG para o cliente ver a grade.
+// Só tamanhos/quantidades: sem custo, comissão, estoque mínimo ou preço.
+function ProductStockShareCard({ product, meta, includePhoto, generatedAt, captureRef }) {
+  const sizes = stockShareSizes(product);
+  const total = stockShareTotal(product);
+  const columns = sizes.length <= 2 ? 2 : 3;
+  return (
+    <div
+      ref={captureRef}
+      style={{
+        width: 720, boxSizing: "border-box", background: "#FBF9F4", color: "#1c1c1c",
+        fontFamily: "Arial, Helvetica, sans-serif", padding: "0 0 40px",
+      }}
+    >
+      <div style={{ background: "#111111", color: "#ffffff", padding: "28px 48px" }}>
+        <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: 2 }}>
+          LOKAL <span style={{ color: "#9db45c" }}>MILITAR</span>
+        </div>
+        <div style={{ fontSize: 19, color: "#d8d8d8", marginTop: 4 }}>Grade e estoque do produto</div>
+      </div>
+      <div style={{ padding: "36px 48px 0" }}>
+        <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1.15 }}>{product.name}</div>
+        {meta && <div style={{ fontSize: 22, color: "#555555", marginTop: 10 }}>{meta}</div>}
+        {includePhoto && product.photo_url && (
+          <img
+            src={product.photo_url}
+            alt=""
+            crossOrigin="anonymous"
+            style={{ width: "100%", height: 380, objectFit: "cover", borderRadius: 16, marginTop: 28, display: "block" }}
+          />
+        )}
+        <div style={{ fontSize: 24, fontWeight: 700, color: "#4B5320", marginTop: 34, marginBottom: 16 }}>
+          Tamanhos disponíveis
+        </div>
+        {sizes.length === 0 ? (
+          <div style={{ fontSize: 26, color: "#666666" }}>Sem grade cadastrada.</div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${columns}, 1fr)`, gap: 16 }}>
+            {sizes.map((item) => (
+              <div
+                key={item.size}
+                style={{
+                  border: `2px solid ${item.soldOut ? "#d8d2c4" : "#4B5320"}`,
+                  borderRadius: 16, padding: "20px 12px", textAlign: "center",
+                  background: item.soldOut ? "#f0ece1" : "#ffffff",
+                }}
+              >
+                <div style={{ fontSize: 30, fontWeight: 800, color: item.soldOut ? "#9a958a" : "#1c1c1c" }}>{item.size}</div>
+                {item.soldOut ? (
+                  <div style={{ fontSize: 24, fontWeight: 700, color: "#b3261e", marginTop: 8 }}>Esgotado</div>
+                ) : (
+                  <div style={{ fontSize: 40, fontWeight: 800, color: "#4B5320", marginTop: 4 }}>
+                    {item.qty}<span style={{ fontSize: 20, fontWeight: 600, color: "#555555" }}> un</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div
+          style={{
+            marginTop: 32, background: "#4B5320", color: "#ffffff", borderRadius: 16,
+            padding: "20px 28px", display: "flex", justifyContent: "space-between", alignItems: "center",
+          }}
+        >
+          <span style={{ fontSize: 26, fontWeight: 700 }}>Total em estoque</span>
+          <span style={{ fontSize: 40, fontWeight: 800 }}>{total} peças</span>
+        </div>
+        <div style={{ fontSize: 19, color: "#777777", marginTop: 24, textAlign: "center" }}>
+          {formatStockShareTimestamp(generatedAt)} · estoque sujeito a alteração
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Products() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -163,6 +246,9 @@ export default function Products() {
   const [sortBy, setSortBy] = useState("name");
   const [sortDirection, setSortDirection] = useState("asc");
   const [loading, setLoading] = useState(true);
+  const [sharingProductId, setSharingProductId] = useState("");
+  const [shareTarget, setShareTarget] = useState(null); // renderização oculta p/ JPEG da grade
+  const shareTargetRef = useRef(null);
   const [params, setParams] = useSearchParams();
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const isMobile = useIsMobile();
@@ -219,6 +305,95 @@ export default function Products() {
     }
   };
   const remove = async (id) => { if (!window.confirm("Excluir produto?")) return; await api.delete(`/products/${id}`); toast.success("Removido"); load(); };
+  // Foto externa sem CORS "suja" o canvas e quebra o JPEG: só entra na
+  // imagem se carregar com crossOrigin; senão compartilha sem foto.
+  const canUsePhotoInJpeg = (url) => new Promise((resolve) => {
+    if (!url) return resolve(false);
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(false), 4000);
+    img.onload = () => { window.clearTimeout(timer); resolve(true); };
+    img.onerror = () => { window.clearTimeout(timer); resolve(false); };
+    img.crossOrigin = "anonymous";
+    img.src = url;
+  });
+  const captureStockJpeg = async () => {
+    const element = shareTargetRef.current;
+    if (!element) throw new Error("Layout da grade indisponível");
+    if (document.fonts?.ready) await document.fonts.ready;
+    const { default: html2canvas } = await import("html2canvas");
+    const canvas = await html2canvas(element, {
+      scale: 2,
+      width: element.scrollWidth,
+      height: element.scrollHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, element.scrollWidth),
+      windowHeight: Math.max(document.documentElement.clientHeight, element.scrollHeight),
+      backgroundColor: "#FBF9F4",
+      logging: false,
+      useCORS: true,
+    });
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Não foi possível gerar a imagem JPEG")), "image/jpeg", 0.95);
+    });
+  };
+  // Mesma lógica do compartilhamento de pedido: folha nativa com o arquivo;
+  // sem suporte (ou perda do gesto do usuário), baixa o JPEG e abre o WhatsApp.
+  const shareProductStock = async (product) => {
+    if (sharingProductId) return;
+    setSharingProductId(product.id);
+    try {
+      const meta = [product.sku, catName(product.category_id), categories.find((c) => c.id === product.subcategory_id)?.name, product.color, product.brand]
+        .filter((value) => value && value !== "-").join(" · ");
+      const includePhoto = await canUsePhotoInJpeg(product.photo_url);
+      const target = { product, meta, includePhoto, generatedAt: new Date() };
+      setShareTarget(target);
+      await new Promise((resolve) => window.requestAnimationFrame(
+        () => window.requestAnimationFrame(resolve),
+      ));
+      let blob;
+      try {
+        blob = await captureStockJpeg();
+      } catch (error) {
+        if (!includePhoto) throw error;
+        // Foto quebrou a captura (CORS): tenta de novo sem ela.
+        setShareTarget({ ...target, includePhoto: false });
+        await new Promise((resolve) => window.requestAnimationFrame(
+          () => window.requestAnimationFrame(resolve),
+        ));
+        blob = await captureStockJpeg();
+      }
+      const message = stockShareMessage(product);
+      const file = new File([blob], stockShareFileName(product), { type: "image/jpeg" });
+      const fallback = () => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file.name;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const opened = window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+        toast.info(opened
+          ? "O JPEG foi salvo. Anexe-o no WhatsApp para enviar a grade."
+          : "O JPEG foi salvo. Abra o WhatsApp e anexe a imagem da grade.");
+      };
+      if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
+        fallback();
+        return;
+      }
+      try {
+        await navigator.share({ files: [file], title: message, text: message });
+      } catch (error) {
+        if (error.name === "AbortError") toast.info("Compartilhamento cancelado");
+        else if (error.name === "NotAllowedError") fallback();
+        else throw error;
+      }
+    } catch (error) {
+      console.error("Erro ao compartilhar grade do produto", error);
+      toast.error("Não foi possível gerar a imagem da grade. Tente novamente.");
+    } finally {
+      setShareTarget(null);
+      setSharingProductId("");
+    }
+  };
   const setSize = (i, patch) => setEditing((e) => { const sz = [...e.sizes]; sz[i] = { ...sz[i], ...patch }; return { ...e, sizes: sz }; });
   const addSize = (size = "") => setEditing((e) => (e.sizes.some((s) => s.size === size && size) ? e : { ...e, sizes: [...e.sizes, { size, stock: 0, stock_min: Number(e.stock_min || 0) }] }));
   const toggleMountableFilter = () => {
@@ -359,6 +534,7 @@ export default function Products() {
                       <button className="lm-card-act" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={17} /></button>
                     </>}
                     <button className="lm-card-act" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={17} /></button>
+                    <button className="lm-card-act" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === p.id ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === p.id ? <Loader2 size={17} className="animate-spin" /> : <Share2 size={17} />}</button>
                     <button className="lm-card-act danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={17} /></button>
                   </div>
                 </div>
@@ -406,6 +582,7 @@ export default function Products() {
                       <button className="lm-icon-btn" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={16} /></button>
                     </>}
                     <button className="lm-icon-btn" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={16} /></button>
+                    <button className="lm-icon-btn" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === p.id ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === p.id ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />}</button>
                     <button className="lm-icon-btn danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={16} /></button>
                   </td>
                 </tr>
@@ -418,6 +595,24 @@ export default function Products() {
           </tbody>
         </table>
       </div>
+      )}
+
+      {shareTarget && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "fixed", left: -10000, top: 0, width: 720,
+            pointerEvents: "none", zIndex: -1, background: "#FBF9F4",
+          }}
+        >
+          <ProductStockShareCard
+            product={shareTarget.product}
+            meta={shareTarget.meta}
+            includePhoto={shareTarget.includePhoto}
+            generatedAt={shareTarget.generatedAt}
+            captureRef={shareTargetRef}
+          />
+        </div>
       )}
 
       {desmontar && <DesmontarDialog product={desmontar} byId={byId} onClose={() => setDesmontar(null)} onDone={() => { setDesmontar(null); load(); }} />}
