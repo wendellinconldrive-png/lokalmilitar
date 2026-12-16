@@ -221,4 +221,93 @@ describe("getStockHistoryRows", () => {
       expect.objectContaining({ id: "manual-entry", kind: "ENTRADA", historyKind: "ENTRADA" }),
     ]));
   });
+  it("keeps reversed originals and reversals visible without counting them as active sales", () => {
+    const rows = getStockHistoryRows(
+      [
+        {
+          id: "sale-movement",
+          order_id: "order-1",
+          product_id: "product-1",
+          product_name: "Bota",
+          size: "42",
+          kind: "SAIDA",
+          qty: 2,
+          previous_quantity: 5,
+          quantity_after: 3,
+          created_by_name: "Wendel",
+          reversed_at: "2026-12-16T12:00:00",
+          reversed_by_name: "Admin",
+          created_at: "2026-12-16T11:00:00",
+        },
+        {
+          id: "reversal-movement",
+          order_id: "order-1",
+          product_id: "product-1",
+          product_name: "Bota",
+          size: "42",
+          kind: "ESTORNO",
+          qty: 2,
+          previous_quantity: 3,
+          quantity_after: 5,
+          created_by_name: "Admin",
+          reversal_of: "sale-movement",
+          created_at: "2026-12-16T12:00:00",
+        },
+      ],
+      [{
+        id: "order-1",
+        number: 4,
+        status: "Cancelado",
+        items: [{ product_id: "product-1", name: "Bota", size: "42", qty: 2 }],
+      }],
+    );
+
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: "sale-movement",
+        isReversed: true,
+        expectedQty: null,
+        reconciliation: null,
+        created_by_name: "Wendel",
+        previous_quantity: 5,
+        quantity_after: 3,
+      }),
+      expect.objectContaining({
+        id: "reversal-movement",
+        kind: "ESTORNO",
+        historyKind: "ESTORNO",
+        isReversal: true,
+        expectedQty: null,
+        reconciliation: null,
+      }),
+    ]));
+    expect(rows.some((row) => row.kind === "SEM_BAIXA")).toBe(false);
+  });
+
+  it("does not attribute one balance or user to grouped movements", () => {
+    const rows = getStockHistoryRows(
+      [
+        { id: "m1", order_id: "order-1", product_id: "p1", size: "G", kind: "SAIDA", qty: 1, previous_quantity: 5, quantity_after: 4, created_by_name: "A" },
+        { id: "m2", order_id: "order-1", product_id: "p1", size: "G", kind: "SAIDA", qty: 1, previous_quantity: 4, quantity_after: 3, created_by_name: "B" },
+      ],
+      [{ id: "order-1", status: "Separado", items: [{ product_id: "p1", size: "G", qty: 2 }] }],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      qty: 2,
+      groupedCount: 2,
+      previous_quantity: null,
+      quantity_after: null,
+      created_by_name: null,
+    });
+  });
+
+  it("keeps legacy movements without user or balance readable", () => {
+    const rows = getStockHistoryRows([
+      { id: "legacy", product_id: "p1", product_name: "Bota", size: "42", kind: "ENTRADA", qty: 3 },
+    ], []);
+    expect(rows[0]).toMatchObject({ id: "legacy", kind: "ENTRADA", qty: 3, groupedCount: 1 });
+    expect(rows[0].created_by_name).toBeUndefined();
+    expect(rows[0].previous_quantity).toBeUndefined();
+  });
 });

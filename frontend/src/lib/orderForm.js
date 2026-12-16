@@ -114,9 +114,4 @@ export function applySizeGrade(items = [], product, quantities = {}) {
 
 // Chave de idempotência da criação do pedido: uma por formulário novo,
 // reaproveitada em retries e no rascunho restaurado.
-export function newIdempotencyKey() {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `order-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
+export { newIdempotencyKey } from "./idempotency";

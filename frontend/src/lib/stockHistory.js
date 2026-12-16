@@ -40,6 +40,25 @@ export const getStockHistoryRows = (movements, orders) => {
 
   const rows = new Map();
   movements.forEach((movement) => {
+    const isReversed = Boolean(movement.reversed_at);
+    const isReversal = movement.kind === "ESTORNO";
+    if (isReversal || isReversed) {
+      const order = movement.order_id ? ordersById.get(movement.order_id) : null;
+      const returned = movement.kind === "ENTRADA"
+        && returnedItems.has(itemKey(movement.order_id, movement.product_id, movement.size));
+      rows.set(movement.id, {
+        ...movement,
+        kind: returned ? "DEVOLVIDO" : movement.kind,
+        qty: Number(movement.qty || 0),
+        groupedCount: 1,
+        order_number: order?.number,
+        expectedQty: null,
+        reconciliation: null,
+        isReversed,
+        isReversal,
+      });
+      return;
+    }
     if (movement.order_id && movement.kind === "SAIDA") {
       const key = movement.stock_sync_ignored
         ? JSON.stringify(["ignored", movement.id])
@@ -48,6 +67,9 @@ export const getStockHistoryRows = (movements, orders) => {
       if (existing) {
         existing.qty += Number(movement.qty || 0);
         existing.groupedCount += 1;
+        existing.previous_quantity = null;
+        existing.quantity_after = null;
+        existing.created_by_name = null;
         existing.reconciliation = existing.expectedQty == null
           ? null
           : quantitiesMatch(existing.qty, existing.expectedQty) ? "matched" : "mismatch";
@@ -65,6 +87,8 @@ export const getStockHistoryRows = (movements, orders) => {
         order_number: order?.number,
         expectedQty,
         reconciliation: expectedQty === null ? null : quantitiesMatch(qty, expectedQty) ? "matched" : "mismatch",
+        isReversed: false,
+        isReversal: false,
       });
       return;
     }
@@ -74,7 +98,17 @@ export const getStockHistoryRows = (movements, orders) => {
       && movement.kind === "ENTRADA"
       && returnedItems.has(itemKey(movement.order_id, movement.product_id, movement.size))
     ) {
-      rows.set(movement.id, { ...movement, kind: "DEVOLVIDO" });
+      rows.set(movement.id, {
+        ...movement,
+        kind: "DEVOLVIDO",
+        qty: Number(movement.qty || 0),
+        groupedCount: 1,
+        order_number: ordersById.get(movement.order_id)?.number,
+        expectedQty: null,
+        reconciliation: null,
+        isReversed: false,
+        isReversal: false,
+      });
       return;
     }
 
@@ -86,8 +120,20 @@ export const getStockHistoryRows = (movements, orders) => {
     if (existing) {
       existing.qty += Number(movement.qty || 0);
       existing.groupedCount += 1;
+      existing.previous_quantity = null;
+      existing.quantity_after = null;
+      existing.created_by_name = null;
     } else {
-      rows.set(key, { ...movement, qty: Number(movement.qty || 0), groupedCount: 1 });
+      rows.set(key, {
+        ...movement,
+        qty: Number(movement.qty || 0),
+        groupedCount: 1,
+        order_number: movement.order_id ? ordersById.get(movement.order_id)?.number : undefined,
+        expectedQty: null,
+        reconciliation: null,
+        isReversed: false,
+        isReversal: false,
+      });
     }
   });
 

@@ -269,6 +269,7 @@ class TestStock:
         movements = [
             movement for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement["product_id"] == product["id"]
+            and movement.get("reason") == "Ajuste por conferência de estoque"
         ]
         assert {(movement["size"], movement["kind"], movement["qty"], movement["reason"]) for movement in movements} == {
             ("P", "ENTRADA", 2, "Ajuste por conferência de estoque"),
@@ -479,13 +480,16 @@ class TestOrders:
             json={"status": "Separado"},
         )
         assert reseparated.status_code == 200, reseparated.text
-        assert _stock(admin, product["id"], "U") == 2
+        # A baixa preservada continua valendo: separar de novo não baixa
+        # segunda vez, mesmo com a conferência feita no meio do caminho.
+        assert _stock(admin, product["id"], "U") == 4
         order_movements = [
             movement for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement.get("order_id") == order["id"]
         ]
-        assert sum(movement.get("stock_sync_ignored") is True for movement in order_movements) == 1
-        assert sum(movement.get("stock_sync_ignored") is not True for movement in order_movements) == 1
+        assert len(order_movements) == 1
+        assert order_movements[0].get("stock_sync_ignored") is not True
+        assert not order_movements[0].get("reversed_at")
 
     def test_order_cannot_be_separated_or_fulfilled_without_stock_or_disassembly_source(self, admin):
         product = _prod(admin, "TEST_Estoque_Insuficiente", [{"size": "U", "stock": 1}])
@@ -744,8 +748,17 @@ class TestOrders:
         assert _stock(admin, product["id"], "U") == 3
         movements = admin.get(f"{BASE_URL}/api/stock_movements").json()
         order_movements = [movement for movement in movements if movement.get("order_id") == order["id"]]
-        assert len(order_movements) == 1
-        assert order_movements[0]["kind"] == "SAIDA" and order_movements[0]["qty"] == 2
+        # A baixa parcial antiga não é apagada: ela é estornada e a baixa
+        # completa entra como novo movimento vigente.
+        assert sorted(movement["kind"] for movement in order_movements) == [
+            "ESTORNO", "SAIDA", "SAIDA",
+        ]
+        active_movements = [
+            movement for movement in order_movements
+            if movement["kind"] == "SAIDA" and not movement.get("reversed_at")
+        ]
+        assert len(active_movements) == 1
+        assert active_movements[0]["qty"] == 2
 
     def test_separated_status_tracks_when_order_was_separated(self, admin):
         created = admin.post(
@@ -1245,11 +1258,16 @@ class TestOrders:
         assert synchronized.json()["status"] == "Anotado"
         assert synchronized.json()["stock_applied"] is False
         assert _stock(admin, product["id"], "U") == 5
-        assert not [
+        movements = [
             movement
             for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement.get("order_id") == order["id"]
         ]
+        assert sorted(movement["kind"] for movement in movements) == ["ESTORNO", "SAIDA"]
+        assert all(
+            movement.get("reversed_at") or movement["kind"] == "ESTORNO"
+            for movement in movements
+        )
 
     def test_sync_separated_order_reverses_legacy_empty_size_from_original_stock_size(self, admin):
         from pymongo import MongoClient
@@ -1257,8 +1275,13 @@ class TestOrders:
         product = _prod(
             admin,
             "TEST_Sincronizar_Tamanho_Legado",
-            [{"size": "", "stock": 4}, {"size": "-", "stock": -2}],
+            [{"size": "", "stock": 4}, {"size": "-", "stock": 0}],
         )
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            client[os.environ["DB_NAME"]].products.update_one(
+                {"id": product["id"], "sizes.size": "-"},
+                {"$set": {"sizes.$.stock": -2}},
+            )
         created = admin.post(
             f"{BASE_URL}/api/orders",
             json={
@@ -1299,11 +1322,16 @@ class TestOrders:
             {"size": "", "stock": 4, "stock_min": 0},
             {"size": "-", "stock": 0, "stock_min": 0},
         ]
-        assert not [
+        movements = [
             movement
             for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement.get("order_id") == order["id"]
         ]
+        assert movements
+        assert all(
+            movement.get("reversed_at") or movement["kind"] == "ESTORNO"
+            for movement in movements
+        )
 
     def test_repair_completed_legacy_empty_size_moves_stock_to_correct_variant(self, admin):
         from pymongo import MongoClient
@@ -1311,8 +1339,13 @@ class TestOrders:
         product = _prod(
             admin,
             "TEST_Corrigir_Tamanho_Legado_Entregue",
-            [{"size": "", "stock": 4}, {"size": "-", "stock": -2}],
+            [{"size": "", "stock": 4}, {"size": "-", "stock": 0}],
         )
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            client[os.environ["DB_NAME"]].products.update_one(
+                {"id": product["id"], "sizes.size": "-"},
+                {"$set": {"sizes.$.stock": -2}},
+            )
         created = admin.post(
             f"{BASE_URL}/api/orders",
             json={
@@ -1361,10 +1394,12 @@ class TestOrders:
         movement = next(
             item for item in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if item.get("order_id") == order["id"]
+            and item["kind"] == "SAIDA"
+            and not item.get("reversed_at")
         )
-        assert movement["kind"] == "SAIDA" and movement["stock_size"] == ""
+        assert movement["stock_size"] == ""
 
-    def test_cancelamento_reverte_apenas_saida_de_pedido_concluido(self, admin):
+    def test_cancelamento_reverte_saida_e_devolucao_de_pedido_concluido(self, admin):
         product = _prod(admin, "TEST_Cancelamento", [{"size": "U", "stock": 5}])
         created = admin.post(
             f"{BASE_URL}/api/orders",
@@ -1405,20 +1440,35 @@ class TestOrders:
         )
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["status"] == "Cancelado"
-        assert _stock(admin, product["id"], "U") == 6
+        # Cancelar desfaz a operação inteira: volta a saída e sai a
+        # devolução, retornando ao saldo de antes do pedido.
+        assert _stock(admin, product["id"], "U") == 5
         movements = [
             movement
             for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement.get("order_id") == order["id"]
         ]
-        assert len(movements) == 1 and movements[0]["kind"] == "ENTRADA"
+        assert sorted(movement["kind"] for movement in movements) == [
+            "ENTRADA", "ESTORNO", "ESTORNO", "SAIDA",
+        ]
+        originals = [m for m in movements if m["kind"] != "ESTORNO"]
+        reversals = [m for m in movements if m["kind"] == "ESTORNO"]
+        assert all(movement.get("reversed_at") for movement in originals)
+        assert {movement.get("reversal_of") for movement in reversals} == {
+            movement["id"] for movement in originals
+        }
 
         repeated_cancel = admin.put(
             f"{BASE_URL}/api/orders/{order['id']}",
             json={"status": "Cancelado"},
         )
         assert repeated_cancel.status_code == 200, repeated_cancel.text
-        assert _stock(admin, product["id"], "U") == 6
+        assert _stock(admin, product["id"], "U") == 5
+        assert len([
+            movement
+            for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
+            if movement.get("order_id") == order["id"]
+        ]) == len(movements)
 
         separated_order = admin.post(
             f"{BASE_URL}/api/orders",
@@ -1437,16 +1487,20 @@ class TestOrders:
         assert separated_order.status_code == 200, separated_order.text
         separated = separated_order.json()
         CREATED["orders"].append(separated["id"])
+        assert _stock(admin, product["id"], "U") == 3
         cancelled_separated = admin.put(
             f"{BASE_URL}/api/orders/{separated['id']}",
             json={"status": "Cancelado"},
         )
         assert cancelled_separated.status_code == 200, cancelled_separated.text
-        assert _stock(admin, product["id"], "U") == 6
-        assert not [
+        assert _stock(admin, product["id"], "U") == 5
+        separated_movements = [
             movement
             for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
             if movement.get("order_id") == separated["id"]
+        ]
+        assert sorted(movement["kind"] for movement in separated_movements) == [
+            "ESTORNO", "SAIDA",
         ]
 
     def test_desmontagem_farda(self, admin):
@@ -1524,13 +1578,13 @@ class TestOrders:
 
     def test_troca_linked_and_avulsa(self, admin):
         p = _prod(admin, "TEST_Camiseta", [{"size": "G", "stock": 5}, {"size": "M", "stock": 5}])
-        v = admin.post(f"{BASE_URL}/api/orders", json={"customer_name": "TEST_Cli", "status": "Aprovado",
+        v = admin.post(f"{BASE_URL}/api/orders", json={"customer_name": "TEST_Cli", "status": "Separado",
                                                         "items": [{"product_id": p["id"], "name": p["name"], "size": "G", "qty": 1, "unit_price": 50}]}).json()
         CREATED["orders"].append(v["id"])
         original_fulfillment = admin.post(f"{BASE_URL}/api/orders/{v['id']}/fulfill", json={"delivery_type": "RETIRADA"})
         assert original_fulfillment.status_code == 200, original_fulfillment.text
         assert _stock(admin, p["id"], "G") == 4
-        t_response = admin.post(f"{BASE_URL}/api/orders", json={"type": "TROCA", "status": "Aprovado", "customer_name": "TEST_Cli",
+        t_response = admin.post(f"{BASE_URL}/api/orders", json={"type": "TROCA", "status": "Separado", "customer_name": "TEST_Cli",
                                                         "original_order_id": v["id"],
                                                         "items": [{"product_id": p["id"], "name": p["name"], "size": "M", "qty": 1, "unit_price": 50}],
                                                         "returned_items": [{"product_id": p["id"], "name": p["name"], "size": "G", "qty": 1, "reason": "tamanho"}]})
@@ -1546,7 +1600,7 @@ class TestOrders:
         assert sorted((movement["kind"], movement["size"], movement["qty"]) for movement in exchange_movements) == [
             ("ENTRADA", "G", 1), ("SAIDA", "M", 1),
         ]
-        return_response = admin.post(f"{BASE_URL}/api/orders", json={"type": "DEVOLUCAO", "status": "Aprovado", "customer_name": "TEST_Cli", "avulsa": True,
+        return_response = admin.post(f"{BASE_URL}/api/orders", json={"type": "DEVOLUCAO", "status": "Separado", "customer_name": "TEST_Cli", "avulsa": True,
                                                         "items": [], "returned_items": [{"product_id": p["id"], "name": p["name"], "size": "M", "qty": 1}]})
         assert return_response.status_code == 200, return_response.text
         d = return_response.json()
@@ -2496,3 +2550,748 @@ def test_reset_orders_preserves_settings_and_customers(admin):
     assert next_order.status_code == 200, next_order.text
     CREATED["orders"].append(next_order.json()["id"])
     assert next_order.json()["number"] == 1
+
+
+# --- Integridade de estoque: edição, histórico, idempotência e devoluções ---
+def _movements(admin, **filters):
+    return [
+        movement
+        for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
+        if all(movement.get(key) == value for key, value in filters.items())
+    ]
+
+
+def _order(admin, payload):
+    response = admin.post(f"{BASE_URL}/api/orders", json=payload)
+    assert response.status_code == 200, response.text
+    order = response.json()
+    CREATED["orders"].append(order["id"])
+    return order
+
+
+class TestStockIntegrity:
+    def test_product_edit_preserves_stock_and_validates_grade_and_sku(self, admin):
+        product = _prod(admin, "TEST_Integridade_Produto", [{"size": "M", "stock": 5}])
+        initial = _movements(admin, product_id=product["id"])
+        assert len(initial) == 1
+        assert initial[0]["kind"] == "ENTRADA"
+        assert initial[0]["reason"] == "Estoque inicial do cadastro do produto"
+        assert initial[0]["previous_quantity"] == 0
+        assert initial[0]["quantity_after"] == 5
+        assert initial[0]["created_by"] == "public-access"
+        assert initial[0]["created_by_name"]
+
+        entry = admin.post(
+            f"{BASE_URL}/api/stock_movements",
+            json={
+                "product_id": product["id"],
+                "size": "M",
+                "qty": 2,
+                "kind": "ENTRADA",
+                "reason": "TEST_entrada_antes_edicao",
+            },
+        )
+        assert entry.status_code == 200, entry.text
+        assert _stock(admin, product["id"], "M") == 7
+
+        # Payload com saldo velho/errado não pode sobrescrever o saldo atual.
+        edited = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={
+                "name": "TEST_Integridade_Produto_Editado",
+                "price": 123,
+                "sizes": [{"size": "m", "stock": 999, "stock_min": 2}],
+            },
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["price"] == 123
+        assert edited.json()["sizes"] == [{"size": "M", "stock": 7, "stock_min": 2}]
+        assert _stock(admin, product["id"], "M") == 7
+
+        new_size_with_stock = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "M"}, {"size": "G", "stock": 1}]},
+        )
+        assert new_size_with_stock.status_code == 400
+        new_size = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "M"}, {"size": "G", "stock": 0}]},
+        )
+        assert new_size.status_code == 200, new_size.text
+        assert _stock(admin, product["id"], "G") == 0
+
+        remove_size_with_stock = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "G"}]},
+        )
+        assert remove_size_with_stock.status_code == 400
+        duplicate_size = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "M"}, {"size": "m"}]},
+        )
+        assert duplicate_size.status_code == 400
+        fractional_minimum = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "M", "stock_min": 1.5}, {"size": "G"}]},
+        )
+        assert fractional_minimum.status_code == 400
+        negative_minimum = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sizes": [{"size": "M", "stock_min": -1}, {"size": "G"}]},
+        )
+        assert negative_minimum.status_code == 400
+
+        duplicate_grade = admin.post(
+            f"{BASE_URL}/api/products",
+            json={
+                "name": "TEST_Grade_Duplicada",
+                "sku": f"TEST_DUP_{uuid.uuid4().hex[:6]}",
+                "price": 10,
+                "sizes": [{"size": "M", "stock": 1}, {"size": "m", "stock": 2}],
+            },
+        )
+        assert duplicate_grade.status_code == 400
+        fractional_initial = admin.post(
+            f"{BASE_URL}/api/products",
+            json={
+                "name": "TEST_Estoque_Fracionario",
+                "sku": f"TEST_FRAC_{uuid.uuid4().hex[:6]}",
+                "price": 10,
+                "sizes": [{"size": "M", "stock": 1.5}],
+            },
+        )
+        assert fractional_initial.status_code == 400
+
+        other_sku = f"TEST_SKU_{uuid.uuid4().hex[:6]}"
+        other = admin.post(
+            f"{BASE_URL}/api/products",
+            json={
+                "name": "TEST_Outro_SKU",
+                "sku": other_sku,
+                "price": 10,
+                "sizes": [{"size": "M", "stock": 0}],
+            },
+        )
+        assert other.status_code == 200, other.text
+        CREATED["products"].append(other.json()["id"])
+        duplicate_sku = admin.post(
+            f"{BASE_URL}/api/products",
+            json={
+                "name": "TEST_SKU_Duplicado",
+                "sku": other_sku.lower(),
+                "price": 10,
+                "sizes": [{"size": "M", "stock": 0}],
+            },
+        )
+        assert duplicate_sku.status_code == 409
+        steal_sku = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sku": other_sku.lower()},
+        )
+        assert steal_sku.status_code == 409
+        keep_own_sku = admin.put(
+            f"{BASE_URL}/api/products/{product['id']}",
+            json={"sku": product["sku"].lower()},
+        )
+        assert keep_own_sku.status_code == 200, keep_own_sku.text
+
+    def test_manual_movement_idempotency_integer_negative_and_reversal(self, admin):
+        product = _prod(admin, "TEST_Integridade_Manual", [{"size": "M", "stock": 3}])
+        key = f"test-manual-{uuid.uuid4().hex}"
+        payload = {
+            "product_id": product["id"],
+            "size": "M",
+            "qty": 2,
+            "kind": "ENTRADA",
+            "reason": "TEST_manual_idempotente",
+            "idempotency_key": key,
+        }
+        first = admin.post(f"{BASE_URL}/api/stock_movements", json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["previous_quantity"] == 3
+        assert first.json()["quantity_after"] == 5
+        assert first.json()["created_by"] == "public-access"
+        assert first.json()["created_by_name"]
+        repeated = admin.post(f"{BASE_URL}/api/stock_movements", json=payload)
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["id"] == first.json()["id"]
+        assert _stock(admin, product["id"], "M") == 5
+        assert len(_movements(admin, product_id=product["id"], reason="TEST_manual_idempotente")) == 1
+
+        conflicting = admin.post(
+            f"{BASE_URL}/api/stock_movements",
+            json={**payload, "qty": 3},
+        )
+        assert conflicting.status_code == 409
+        fractional = admin.post(
+            f"{BASE_URL}/api/stock_movements",
+            json={
+                "product_id": product["id"],
+                "size": "M",
+                "qty": 1.5,
+                "kind": "ENTRADA",
+                "reason": "TEST_manual_fracionado",
+            },
+        )
+        assert fractional.status_code == 400
+        assert _stock(admin, product["id"], "M") == 5
+
+        exit_key = f"test-manual-exit-{uuid.uuid4().hex}"
+        exit_payload = {
+            "product_id": product["id"],
+            "size": "M",
+            "qty": 6,
+            "kind": "SAIDA",
+            "reason": "TEST_manual_sem_saldo",
+            "idempotency_key": exit_key,
+        }
+        insufficient = admin.post(f"{BASE_URL}/api/stock_movements", json=exit_payload)
+        assert insufficient.status_code == 400
+        assert _stock(admin, product["id"], "M") == 5
+        replenish = admin.post(
+            f"{BASE_URL}/api/stock_movements",
+            json={
+                "product_id": product["id"],
+                "size": "M",
+                "qty": 2,
+                "kind": "ENTRADA",
+                "reason": "TEST_manual_reposicao",
+            },
+        )
+        assert replenish.status_code == 200, replenish.text
+        retried_exit = admin.post(f"{BASE_URL}/api/stock_movements", json=exit_payload)
+        assert retried_exit.status_code == 200, retried_exit.text
+        assert retried_exit.json()["previous_quantity"] == 7
+        assert retried_exit.json()["quantity_after"] == 1
+        assert _stock(admin, product["id"], "M") == 1
+
+        reversal_product = _prod(admin, "TEST_Integridade_Estorno", [{"size": "M", "stock": 4}])
+        exit_movement = admin.post(
+            f"{BASE_URL}/api/stock_movements",
+            json={
+                "product_id": reversal_product["id"],
+                "size": "M",
+                "qty": 1,
+                "kind": "SAIDA",
+                "reason": "TEST_saida_para_estornar",
+            },
+        )
+        assert exit_movement.status_code == 200, exit_movement.text
+        assert _stock(admin, reversal_product["id"], "M") == 3
+        reversed_response = admin.delete(
+            f"{BASE_URL}/api/stock_movements/{exit_movement.json()['id']}"
+        )
+        assert reversed_response.status_code == 200, reversed_response.text
+        assert _stock(admin, reversal_product["id"], "M") == 4
+        movements = _movements(admin, product_id=reversal_product["id"])
+        original = next(m for m in movements if m["id"] == exit_movement.json()["id"])
+        reversal = next(m for m in movements if m["kind"] == "ESTORNO")
+        assert original["reversed_at"]
+        assert original["reversed_by"] == "public-access"
+        assert original["reversed_by_name"]
+        assert reversal["reversal_of"] == original["id"]
+        assert reversal["previous_quantity"] == 3
+        assert reversal["quantity_after"] == 4
+        assert reversal["created_by"] == "public-access"
+        assert admin.delete(
+            f"{BASE_URL}/api/stock_movements/{original['id']}"
+        ).status_code == 409
+        assert admin.delete(
+            f"{BASE_URL}/api/stock_movements/{reversal['id']}"
+        ).status_code == 400
+        assert _stock(admin, reversal_product["id"], "M") == 4
+
+    def test_reconcile_idempotency_integer_and_explicit_zero(self, admin):
+        product = _prod(admin, "TEST_Integridade_Conferencia", [{"size": "M", "stock": 5}])
+        key = f"test-reconcile-{uuid.uuid4().hex}"
+        payload = {
+            "items": [{"product_id": product["id"], "size": "M", "quantity": 8}],
+            "idempotency_key": key,
+        }
+        first = admin.post(f"{BASE_URL}/api/stock_movements/reconcile", json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json() == {"updated": 1}
+        assert _stock(admin, product["id"], "M") == 8
+        repeated = admin.post(f"{BASE_URL}/api/stock_movements/reconcile", json=payload)
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json() == {"updated": 1}
+        assert _stock(admin, product["id"], "M") == 8
+        adjustments = _movements(
+            admin,
+            product_id=product["id"],
+            reason="Ajuste por conferência de estoque",
+        )
+        assert len(adjustments) == 1
+        assert adjustments[0]["previous_quantity"] == 5
+        assert adjustments[0]["quantity_after"] == 8
+        assert adjustments[0]["created_by"] == "public-access"
+
+        conflicting = admin.post(
+            f"{BASE_URL}/api/stock_movements/reconcile",
+            json={
+                "items": [{"product_id": product["id"], "size": "M", "quantity": 9}],
+                "idempotency_key": key,
+            },
+        )
+        assert conflicting.status_code == 409
+        fractional = admin.post(
+            f"{BASE_URL}/api/stock_movements/reconcile",
+            json={
+                "items": [{"product_id": product["id"], "size": "M", "quantity": 8.5}],
+                "idempotency_key": f"test-reconcile-frac-{uuid.uuid4().hex}",
+            },
+        )
+        assert fractional.status_code == 400
+        assert _stock(admin, product["id"], "M") == 8
+
+        zero_key = f"test-reconcile-zero-{uuid.uuid4().hex}"
+        zero_payload = {
+            "items": [{"product_id": product["id"], "size": "M", "quantity": 0}],
+            "idempotency_key": zero_key,
+        }
+        zero = admin.post(f"{BASE_URL}/api/stock_movements/reconcile", json=zero_payload)
+        assert zero.status_code == 200, zero.text
+        assert zero.json() == {"updated": 1}
+        assert _stock(admin, product["id"], "M") == 0
+        repeated_zero = admin.post(
+            f"{BASE_URL}/api/stock_movements/reconcile", json=zero_payload
+        )
+        assert repeated_zero.status_code == 200, repeated_zero.text
+        assert repeated_zero.json() == {"updated": 1}
+        assert _stock(admin, product["id"], "M") == 0
+
+    def test_montar_desmontar_idempotency_and_integer_quantity(self, admin):
+        trouser = _prod(admin, "TEST_Integridade_Calca", [{"size": "M", "stock": 3}])
+        jacket = _prod(admin, "TEST_Integridade_Gandola", [{"size": "M", "stock": 3}])
+        uniform = _prod(
+            admin,
+            "TEST_Integridade_Farda",
+            [{"size": "M", "stock": 1}],
+            linked_ids=[trouser["id"], jacket["id"]],
+        )
+
+        disassembly_key = f"test-desmontar-{uuid.uuid4().hex}"
+        disassembly_payload = {"size": "M", "qty": 1, "idempotency_key": disassembly_key}
+        first = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/desmontar",
+            json=disassembly_payload,
+        )
+        assert first.status_code == 200, first.text
+        assert _stock(admin, uniform["id"], "M") == 0
+        assert _stock(admin, trouser["id"], "M") == 4
+        assert _stock(admin, jacket["id"], "M") == 4
+        repeated = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/desmontar",
+            json=disassembly_payload,
+        )
+        assert repeated.status_code == 200, repeated.text
+        assert _stock(admin, uniform["id"], "M") == 0
+        assert _stock(admin, trouser["id"], "M") == 4
+        conflicting = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/desmontar",
+            json={"size": "M", "qty": 2, "idempotency_key": disassembly_key},
+        )
+        assert conflicting.status_code == 409
+        fractional = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/desmontar",
+            json={"size": "M", "qty": 1.5},
+        )
+        assert fractional.status_code == 400
+
+        assembly_key = f"test-montar-{uuid.uuid4().hex}"
+        assembly_payload = {"size": "M", "qty": 2, "idempotency_key": assembly_key}
+        assembled = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/montar",
+            json=assembly_payload,
+        )
+        assert assembled.status_code == 200, assembled.text
+        assert _stock(admin, uniform["id"], "M") == 2
+        assert _stock(admin, trouser["id"], "M") == 2
+        assert _stock(admin, jacket["id"], "M") == 2
+        repeated_assembly = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/montar",
+            json=assembly_payload,
+        )
+        assert repeated_assembly.status_code == 200, repeated_assembly.text
+        assert _stock(admin, uniform["id"], "M") == 2
+        assert _stock(admin, trouser["id"], "M") == 2
+        conflicting_assembly = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/montar",
+            json={"size": "M", "qty": 1, "idempotency_key": assembly_key},
+        )
+        assert conflicting_assembly.status_code == 409
+        fractional_assembly = admin.post(
+            f"{BASE_URL}/api/products/{uniform['id']}/montar",
+            json={"size": "M", "qty": 1.5},
+        )
+        assert fractional_assembly.status_code == 422
+        montage_movements = [
+            movement
+            for movement in _movements(admin, product_id=uniform["id"])
+            if movement["kind"] in {"MONTAGEM_ENTRADA", "MONTAGEM_SAIDA"}
+        ]
+        assert montage_movements
+        assert all(movement["created_by"] == "public-access" for movement in montage_movements)
+        assert all(movement["previous_quantity"] is not None for movement in montage_movements)
+        assert all(movement["quantity_after"] is not None for movement in montage_movements)
+
+    def test_return_cap_linked_avulsa_edit_and_cancel_releases(self, admin):
+        product = _prod(
+            admin,
+            "TEST_Integridade_Devolucao",
+            [{"size": "G", "stock": 10}, {"size": "M", "stock": 10}],
+        )
+
+        def returned_item(size, qty):
+            return {
+                "product_id": product["id"],
+                "name": product["name"],
+                "size": size,
+                "qty": qty,
+            }
+
+        sale = _order(admin, {
+            "customer_name": "TEST_Integridade_Devolucao",
+            "status": "Separado",
+            "items": [{**returned_item("G", 2), "unit_price": 50}],
+        })
+        assert _stock(admin, product["id"], "G") == 8
+
+        too_much = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 3)],
+        })
+        assert too_much.status_code == 422
+        wrong_size = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("M", 1)],
+        })
+        assert wrong_size.status_code == 422
+        missing_original = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": "missing-original-order",
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert missing_original.status_code == 422
+        unlinked = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert unlinked.status_code == 422
+
+        first_return = _order(admin, {
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert _stock(admin, product["id"], "G") == 9
+        non_sale_original = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": first_return["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert non_sale_original.status_code == 422
+        accumulated_too_much = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 2)],
+        })
+        assert accumulated_too_much.status_code == 422
+        second_return = _order(admin, {
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert _stock(admin, product["id"], "G") == 10
+
+        edit_too_much = admin.put(
+            f"{BASE_URL}/api/orders/{second_return['id']}",
+            json={"returned_items": [returned_item("G", 2)]},
+        )
+        assert edit_too_much.status_code == 422
+        edit_same = admin.put(
+            f"{BASE_URL}/api/orders/{second_return['id']}",
+            json={"returned_items": [returned_item("G", 1)]},
+        )
+        assert edit_same.status_code == 200, edit_same.text
+        assert _stock(admin, product["id"], "G") == 10
+
+        fractional = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "avulsa": True,
+            "items": [],
+            "returned_items": [returned_item("M", 1.5)],
+        })
+        assert fractional.status_code == 422
+        avulsa = _order(admin, {
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "avulsa": True,
+            "items": [],
+            "returned_items": [returned_item("M", 1)],
+        })
+        assert avulsa["avulsa"] is True
+        assert _stock(admin, product["id"], "M") == 11
+
+        cancelled = admin.put(
+            f"{BASE_URL}/api/orders/{first_return['id']}",
+            json={"status": "Cancelado"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert _stock(admin, product["id"], "G") == 9
+        replacement_return = _order(admin, {
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao",
+            "original_order_id": sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert replacement_return["original_order_id"] == sale["id"]
+        assert _stock(admin, product["id"], "G") == 10
+
+        own_too_much = admin.post(f"{BASE_URL}/api/orders", json={
+            "customer_name": "TEST_Integridade_Devolucao_Propria",
+            "status": "Separado",
+            "items": [{**returned_item("G", 1), "unit_price": 50}],
+            "returned_items": [returned_item("G", 2)],
+        })
+        assert own_too_much.status_code == 422
+        own_return_sale = _order(admin, {
+            "customer_name": "TEST_Integridade_Devolucao_Propria",
+            "status": "Separado",
+            "items": [{**returned_item("G", 1), "unit_price": 50}],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert _stock(admin, product["id"], "G") == 10
+        linked_after_own = admin.post(f"{BASE_URL}/api/orders", json={
+            "type": "DEVOLUCAO",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Devolucao_Propria",
+            "original_order_id": own_return_sale["id"],
+            "items": [],
+            "returned_items": [returned_item("G", 1)],
+        })
+        assert linked_after_own.status_code == 422
+
+    def test_cancel_exchange_reverses_replacement_and_returned_entry(self, admin):
+        product = _prod(
+            admin,
+            "TEST_Integridade_Troca",
+            [{"size": "G", "stock": 5}, {"size": "M", "stock": 5}],
+        )
+        sale = _order(admin, {
+            "customer_name": "TEST_Integridade_Troca",
+            "status": "Separado",
+            "items": [{
+                "product_id": product["id"],
+                "name": product["name"],
+                "size": "G",
+                "qty": 1,
+                "unit_price": 50,
+            }],
+        })
+        assert _stock(admin, product["id"], "G") == 4
+        exchange = _order(admin, {
+            "type": "TROCA",
+            "status": "Separado",
+            "customer_name": "TEST_Integridade_Troca",
+            "original_order_id": sale["id"],
+            "items": [{
+                "product_id": product["id"],
+                "name": product["name"],
+                "size": "M",
+                "qty": 1,
+                "unit_price": 50,
+            }],
+            "returned_items": [{
+                "product_id": product["id"],
+                "name": product["name"],
+                "size": "G",
+                "qty": 1,
+            }],
+        })
+        assert _stock(admin, product["id"], "G") == 5
+        assert _stock(admin, product["id"], "M") == 4
+        cancelled = admin.put(
+            f"{BASE_URL}/api/orders/{exchange['id']}",
+            json={"status": "Cancelado"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert _stock(admin, product["id"], "G") == 4
+        assert _stock(admin, product["id"], "M") == 5
+        movements = _movements(admin, order_id=exchange["id"])
+        assert sorted(movement["kind"] for movement in movements) == [
+            "ENTRADA", "ESTORNO", "ESTORNO", "SAIDA",
+        ]
+        assert all(
+            movement.get("reversed_at")
+            for movement in movements
+            if movement["kind"] != "ESTORNO"
+        )
+
+    def test_preserve_stock_delete_cancel_and_item_edit_reverse_history(self, admin):
+        delete_product = _prod(admin, "TEST_Preserve_Excluir", [{"size": "M", "stock": 5}])
+        delete_order = _order(admin, {
+            "customer_name": "TEST_Preserve_Excluir",
+            "status": "Separado",
+            "items": [{
+                "product_id": delete_product["id"],
+                "name": delete_product["name"],
+                "size": "M",
+                "qty": 2,
+                "unit_price": 10,
+            }],
+        })
+        assert _stock(admin, delete_product["id"], "M") == 3
+        preserved = admin.put(
+            f"{BASE_URL}/api/orders/{delete_order['id']}",
+            json={"status": "Anotado", "preserve_stock": True},
+        )
+        assert preserved.status_code == 200, preserved.text
+        assert _stock(admin, delete_product["id"], "M") == 3
+        deleted = admin.delete(f"{BASE_URL}/api/orders/{delete_order['id']}")
+        assert deleted.status_code == 200, deleted.text
+        assert _stock(admin, delete_product["id"], "M") == 5
+        assert admin.get(f"{BASE_URL}/api/orders/{delete_order['id']}").status_code == 404
+        delete_movements = _movements(admin, order_id=delete_order["id"])
+        assert sorted(movement["kind"] for movement in delete_movements) == ["ESTORNO", "SAIDA"]
+        assert next(m for m in delete_movements if m["kind"] == "SAIDA")["reversed_at"]
+
+        cancel_product = _prod(admin, "TEST_Preserve_Cancelar", [{"size": "M", "stock": 5}])
+        cancel_order = _order(admin, {
+            "customer_name": "TEST_Preserve_Cancelar",
+            "status": "Separado",
+            "items": [{
+                "product_id": cancel_product["id"],
+                "name": cancel_product["name"],
+                "size": "M",
+                "qty": 2,
+                "unit_price": 10,
+            }],
+            "returned_items": [{
+                "product_id": cancel_product["id"],
+                "name": cancel_product["name"],
+                "size": "M",
+                "qty": 1,
+            }],
+        })
+        assert _stock(admin, cancel_product["id"], "M") == 4
+        preserved_cancel = admin.put(
+            f"{BASE_URL}/api/orders/{cancel_order['id']}",
+            json={"status": "Anotado", "preserve_stock": True},
+        )
+        assert preserved_cancel.status_code == 200, preserved_cancel.text
+        cancelled = admin.put(
+            f"{BASE_URL}/api/orders/{cancel_order['id']}",
+            json={"status": "Cancelado"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert _stock(admin, cancel_product["id"], "M") == 5
+        cancel_movements = _movements(admin, order_id=cancel_order["id"])
+        assert sorted(movement["kind"] for movement in cancel_movements) == [
+            "ENTRADA", "ESTORNO", "ESTORNO", "SAIDA",
+        ]
+
+        edit_product = _prod(admin, "TEST_Preserve_Editar", [{"size": "M", "stock": 5}])
+        edit_order = _order(admin, {
+            "customer_name": "TEST_Preserve_Editar",
+            "status": "Separado",
+            "items": [{
+                "product_id": edit_product["id"],
+                "name": edit_product["name"],
+                "size": "M",
+                "qty": 2,
+                "unit_price": 10,
+            }],
+        })
+        assert _stock(admin, edit_product["id"], "M") == 3
+        preserved_edit = admin.put(
+            f"{BASE_URL}/api/orders/{edit_order['id']}",
+            json={"status": "Anotado", "preserve_stock": True},
+        )
+        assert preserved_edit.status_code == 200, preserved_edit.text
+        edited_items = admin.put(
+            f"{BASE_URL}/api/orders/{edit_order['id']}",
+            json={"items": [{
+                "product_id": edit_product["id"],
+                "name": edit_product["name"],
+                "size": "M",
+                "qty": 1,
+                "unit_price": 10,
+            }]},
+        )
+        assert edited_items.status_code == 200, edited_items.text
+        assert _stock(admin, edit_product["id"], "M") == 5
+        reseparated = admin.put(
+            f"{BASE_URL}/api/orders/{edit_order['id']}",
+            json={"status": "Separado"},
+        )
+        assert reseparated.status_code == 200, reseparated.text
+        assert _stock(admin, edit_product["id"], "M") == 4
+        edit_movements = _movements(admin, order_id=edit_order["id"])
+        active_exits = [
+            movement for movement in edit_movements
+            if movement["kind"] == "SAIDA" and not movement.get("reversed_at")
+        ]
+        assert len(active_exits) == 1
+        assert active_exits[0]["qty"] == 1
+        assert any(movement["kind"] == "ESTORNO" for movement in edit_movements)
+
+    def test_legacy_movement_without_trace_fields_remains_readable(self, admin):
+        product = _prod(admin, "TEST_Integridade_Legado", [{"size": "M", "stock": 1}])
+        movement_id = str(uuid.uuid4())
+        with MongoClient(os.environ["MONGO_URL"]) as client:
+            database = client[os.environ["DB_NAME"]]
+            database.stock_movements.insert_one({
+                "id": movement_id,
+                "product_id": product["id"],
+                "product_name": product["name"],
+                "sku": product["sku"],
+                "size": "M",
+                "qty": 1,
+                "kind": "ENTRADA",
+                "reason": "TEST_movimento_legado",
+                "created_at": "2026-01-01T00:00:00+00:00",
+            })
+            try:
+                legacy = next(
+                    movement
+                    for movement in admin.get(f"{BASE_URL}/api/stock_movements").json()
+                    if movement["id"] == movement_id
+                )
+                assert legacy["reason"] == "TEST_movimento_legado"
+                assert "created_by" not in legacy
+                assert "previous_quantity" not in legacy
+                assert "quantity_after" not in legacy
+            finally:
+                database.stock_movements.delete_one({"id": movement_id})

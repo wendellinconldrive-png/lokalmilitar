@@ -514,6 +514,15 @@ export default function Orders({ mode }) {
         return sizes.length > 0 && !sizes.some((size) => size.size === item.size);
       });
       if (invalidReturnSize) return fail("Selecione um tamanho cadastrado para o produto devolvido");
+      const invalidReturnQuantityIndex = (editing.returned_items || []).findIndex(
+        (item) => !Number.isInteger(Number(item.qty)) || Number(item.qty) <= 0,
+      );
+      if (invalidReturnQuantityIndex !== -1) {
+        return fail(
+          `Informe uma quantidade inteira maior que zero para o item devolvido ${invalidReturnQuantityIndex + 1}`,
+          `[data-testid="returned-item-qty-${invalidReturnQuantityIndex}"]`,
+        );
+      }
       const payload = {
         ...editing,
         items: mergeDuplicateItems(editing.items).items,
@@ -1853,7 +1862,7 @@ export default function Orders({ mode }) {
                           <option key={size.size} value={size.size}>{size.size} ({size.stock})</option>
                         ))}
                       </select>
-                      <input className="input col-span-1 sm:col-span-1" type="number" value={r.qty} onChange={e=>{const ri=[...editing.returned_items]; ri[i].qty=Number(e.target.value); setEditing({...editing, returned_items:ri});}}/>
+                      <input className="input col-span-1 sm:col-span-1" type="number" min="1" step="1" inputMode="numeric" aria-label={`Quantidade do item devolvido ${i + 1}`} data-testid={`returned-item-qty-${i}`} value={r.qty} onChange={e=>{const ri=[...editing.returned_items]; ri[i] = { ...ri[i], qty: e.target.value }; setEditing({...editing, returned_items:ri});}}/>
                       <input className="input col-span-2 sm:col-span-3" placeholder="Motivo (ex: tamanho errado)" value={r.reason||""} onChange={e=>{const ri=[...editing.returned_items]; ri[i].reason=e.target.value; setEditing({...editing, returned_items:ri});}}/>
                       <button type="button" className="col-span-1 text-red-700" onClick={()=>setEditing(current=>({...current, returned_items:current.returned_items.filter((_,x)=>x!==i)}))} aria-label={`Remover item devolvido ${i + 1}`} title="Remover este produto" data-testid={`remove-returned-item-${i}`}><Trash2 size={14}/></button>
                     </div>
