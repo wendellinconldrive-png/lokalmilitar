@@ -13,6 +13,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { getStockHistoryRows } from "@/lib/stockHistory";
 import { newIdempotencyKey } from "@/lib/idempotency";
 import { groupRowsByProduct, stockRowHighlightClass } from "@/lib/utils";
+import { buildStockPrintHtml } from "@/lib/stockPrint";
 
 const KIND_STYLE = {
   ENTRADA: "bg-green-100 text-green-800", SAIDA: "bg-red-100 text-red-800", AVARIA: "bg-red-200 text-red-900",
@@ -58,6 +59,14 @@ const openPrint = (title, rows) => {
     <table><thead><tr><th>SKU</th><th>Produto</th><th>Categoria</th><th>Tamanho</th><th>Quantidade</th></tr></thead>
     <tbody>${tableRows}</tbody></table>
     <script>window.onload=()=>window.print()</script></body></html>`);
+  w.document.close();
+};
+
+// Exportar PDF: mesmo escopo de linhas filtradas da tela, apresentação em grade.
+const openStockPdfPrint = (rows) => {
+  const w = window.open("", "_blank");
+  if (!w) return toast.error("Permita pop-ups para imprimir");
+  w.document.write(buildStockPrintHtml(rows, { title: "Estoque" }));
   w.document.close();
 };
 
@@ -455,7 +464,7 @@ export default function Stock() {
           <DropdownMenuContent align="start" className="min-w-64">
             <DropdownMenuItem onSelect={() => printBy(false)} data-testid="btn-print-full"><Printer size={15} />Imprimir estoque completo A4</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => printBy(true)} data-testid="btn-print-cat"><Printer size={15} />Imprimir estoque por categoria</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openPrint("Estoque", rows)} data-testid="btn-export-pdf"><FileText size={15} />Exportar PDF</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openStockPdfPrint(rows)} data-testid="btn-export-pdf"><FileText size={15} />Exportar PDF</DropdownMenuItem>
             <DropdownMenuItem onSelect={exportExcel} data-testid="btn-export-excel"><FileSpreadsheet size={15} />Exportar Excel</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
