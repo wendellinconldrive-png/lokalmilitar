@@ -1,8 +1,8 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
-import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal, Minus } from "lucide-react";
+import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal, Minus, RotateCcw } from "lucide-react";
 import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { useAuth } from "@/contexts/AuthContext";
 import { getStockHistoryRows } from "@/lib/stockHistory";
+import { newIdempotencyKey } from "@/lib/idempotency";
 import { groupRowsByProduct, stockRowHighlightClass } from "@/lib/utils";
 
 const KIND_STYLE = {
@@ -20,6 +21,7 @@ const KIND_STYLE = {
   SEM_BAIXA: "bg-amber-200 text-amber-950",
   DEVOLVIDO: "bg-yellow-100 text-yellow-900",
   BALANCO: "bg-blue-100 text-blue-800",
+  ESTORNO: "bg-purple-100 text-purple-900",
 };
 const KIND_LABEL = {
   DESMONTAGEM_SAIDA: "Desmont. (−)", DESMONTAGEM_ENTRADA: "Desmont. (+)",
@@ -27,6 +29,7 @@ const KIND_LABEL = {
   SEM_BAIXA: "Sem baixa",
   DEVOLVIDO: "Devolvido",
   BALANCO: "Balanço",
+  ESTORNO: "Estorno",
 };
 const BLANK = { product_id: "", size: "", qty: 1, nf: "", reason: "", kind: "ENTRADA" };
 const BLANK_ENTRY_ITEM = { product_id: "", size: "", qty: 1 };
@@ -122,6 +125,8 @@ export default function Stock() {
   const [countedQuantities, setCountedQuantities] = useState({});
   const [loading, setLoading] = useState(true);
   const { run: withSubmitLock, isPending } = useSubmitLock();
+  const movementKeyRef = useRef("");
+  const reconciliationKeyRef = useRef("");
   const isMobile = useIsMobile();
 
   const load = async () => {
@@ -222,20 +227,23 @@ export default function Stock() {
       const rawQuantity = countedQuantities[row.id];
       if (rawQuantity === undefined || rawQuantity.trim() === "") return [];
       const quantity = Number(rawQuantity);
-      if (!Number.isFinite(quantity) || quantity < 0) return [{ invalid: true }];
+      if (!Number.isInteger(quantity) || quantity < 0) return [{ invalid: true }];
       return [{ product_id: row.product_id, size: row.size, quantity }];
     });
     if (!enteredRows.length) return toast.error("Informe a contagem de ao menos um tamanho");
-    if (enteredRows.some((row) => row.invalid)) return toast.error("Informe quantidades válidas e iguais ou maiores que zero");
+    if (enteredRows.some((row) => row.invalid)) return toast.error("Informe quantidades inteiras iguais ou maiores que zero");
 
     let updated;
     try {
+      reconciliationKeyRef.current ||= newIdempotencyKey();
       ({ data: { updated } } = await api.post("/stock_movements/reconcile", {
         items: enteredRows,
+        idempotency_key: reconciliationKeyRef.current,
       }));
     } catch (error) {
       toast.error(error.response?.data?.detail || "Não foi possível aplicar a conferência do estoque");
       if (error.response?.status === 409) {
+        reconciliationKeyRef.current = "";
         setCountedQuantities({});
         try {
           await load();
@@ -247,6 +255,7 @@ export default function Stock() {
     }
 
     toast.success(updated ? `${updated} quantidade(s) corrigida(s) no estoque` : "As quantidades informadas já estavam corretas");
+    reconciliationKeyRef.current = "";
     setCountedQuantities({});
     setReconciliationOpen(false);
     try {
@@ -271,24 +280,32 @@ export default function Stock() {
   const submit = () => withSubmitLock("movement", async () => {
     if (modal === "in") {
       const invalidIndex = entryItems.findIndex((item) => (
-        !item.product_id || !item.size || !Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0
+        !item.product_id || !item.size || !Number.isInteger(Number(item.qty)) || Number(item.qty) <= 0
       ));
-      if (invalidIndex >= 0) return toast.error(`Preencha produto, tamanho e quantidade do item ${invalidIndex + 1}`);
+      if (invalidIndex >= 0) return toast.error(`Preencha produto, tamanho e quantidade inteira maior que zero do item ${invalidIndex + 1}`);
 
-      for (let index = 0; index < entryItems.length; index += 1) {
-        const item = entryItems[index];
+      const itemsWithKeys = entryItems.map((item) => ({
+        ...item,
+        idempotency_key: item.idempotency_key || newIdempotencyKey(),
+      }));
+      setEntryItems(itemsWithKeys);
+      for (let index = 0; index < itemsWithKeys.length; index += 1) {
+        const item = itemsWithKeys[index];
         const itemProduct = products.find((p) => p.id === item.product_id);
         try {
           await api.post("/stock_movements", {
-            ...item,
+            product_id: item.product_id,
+            size: item.size,
+            qty: Number(item.qty),
             nf: form.nf,
             reason: form.reason,
             kind: "ENTRADA",
             product_name: itemProduct?.name,
             sku: itemProduct?.sku,
+            idempotency_key: item.idempotency_key,
           });
         } catch (error) {
-          const remainingItems = entryItems.slice(index);
+          const remainingItems = itemsWithKeys.slice(index);
           setEntryItems(remainingItems);
           toast.error(
             `Não foi possível registrar o item ${index + 1}. ${index > 0 ? `${index} entrada(s) já foram registradas. ` : ""}${error.response?.data?.detail || "Revise os itens restantes e tente novamente."}`,
@@ -297,23 +314,42 @@ export default function Stock() {
         }
       }
 
-      toast.success(`${entryItems.length} entrada(s) de estoque registrada(s)`);
+      toast.success(`${itemsWithKeys.length} entrada(s) de estoque registrada(s)`);
       setModal(null); setForm(BLANK); setEntryItems([BLANK_ENTRY_ITEM]); load();
       return;
     }
-    if (!form.product_id || !form.size || !form.qty) return toast.error("Produto, tamanho e quantidade são obrigatórios");
-    await api.post("/stock_movements", { ...form, product_name: product?.name, sku: product?.sku });
+    if (!form.product_id || !form.size || !Number.isInteger(Number(form.qty)) || Number(form.qty) <= 0) {
+      return toast.error("Produto, tamanho e quantidade inteira maior que zero são obrigatórios");
+    }
+    try {
+      movementKeyRef.current ||= newIdempotencyKey();
+      await api.post("/stock_movements", {
+        product_id: form.product_id,
+        size: form.size,
+        qty: Number(form.qty),
+        nf: form.nf || null,
+        reason: form.reason,
+        kind: form.kind,
+        product_name: product?.name,
+        sku: product?.sku,
+        idempotency_key: movementKeyRef.current,
+      });
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível registrar a movimentação");
+      return;
+    }
+    movementKeyRef.current = "";
     toast.success(form.kind === "ENTRADA" ? "Entrada registrada" : "Saída registrada");
     setModal(null); setForm(BLANK); load();
   });
   const delMov = async (id) => {
-    if (!window.confirm("Excluir o registro e estornar sua quantidade no estoque?")) return;
+    if (!window.confirm("Estornar esta movimentação? O registro original fica no histórico, marcado como estornado.")) return;
     try {
       await api.delete(`/stock_movements/${id}`);
-      toast.success("Registro excluído e estoque atualizado");
+      toast.success("Movimentação estornada e estoque atualizado");
       load();
     } catch (error) {
-      toast.error(error.response?.data?.detail || "Não foi possível excluir o registro");
+      toast.error(error.response?.data?.detail || "Não foi possível estornar a movimentação");
     }
   };
   const printOrder = (orderId) => {
@@ -323,7 +359,11 @@ export default function Stock() {
   };
   const entryGroups = useMemo(() => {
     const groupedEntries = new Map();
-    movements.filter((movement) => movement.kind === "ENTRADA").forEach((entry) => {
+    movements.filter((movement) => (
+      movement.kind === "ENTRADA"
+      && !movement.reversed_at
+      && movement.reason !== "Estoque inicial do cadastro do produto"
+    )).forEach((entry) => {
       const nf = entry.nf?.trim() || "";
       const entryDate = entry.created_at?.slice(0, 10) || "";
       const groupKey = nf ? `nf:${nf}` : `without-nf:${entryDate}`;
@@ -373,7 +413,7 @@ export default function Stock() {
   const movs = useMemo(() => {
     const search = q.trim().toLocaleLowerCase();
     return getStockHistoryRows(movements, orders).filter((movement) => (
-      !search || `${movement.product_name} ${movement.reason || ""} ${movement.sku || ""} ${movement.nf || ""} ${movement.order_number || ""}`
+      !search || `${movement.product_name} ${movement.reason || ""} ${movement.sku || ""} ${movement.nf || ""} ${movement.order_number || ""} ${movement.created_by_name || ""} ${movement.reversed_by_name || ""}`
         .toLocaleLowerCase().includes(search)
     ));
   }, [movements, orders, q]);
@@ -385,11 +425,13 @@ export default function Stock() {
     return next;
   });
   const openEntryFor = (row) => {
+    movementKeyRef.current = "";
     setForm({ ...BLANK, kind: "ENTRADA" });
     setEntryItems([{ product_id: row.product_id, size: row.size || "", qty: 1 }]);
     setModal("in");
   };
   const openExitFor = (row) => {
+    movementKeyRef.current = "";
     setForm({ ...BLANK, kind: "SAIDA", product_id: row.product_id, size: row.size || "" });
     setModal("out");
   };
@@ -399,13 +441,13 @@ export default function Stock() {
       <div className="lm-page-head flex items-end justify-between gap-3 flex-wrap">
         <div><h1>Estoque — Entrada / Saída</h1><p>{loading ? "Carregando estoque..." : `${all.items} itens · ${formatBRL(all.value)} em valor de venda`}</p></div>
         <div className="flex gap-2">
-          <button className="lm-btn lm-btn-olive" onClick={() => { setForm({ ...BLANK, kind: "ENTRADA" }); setEntryItems([BLANK_ENTRY_ITEM]); setModal("in"); }} data-testid="btn-entry"><Download size={16} />Entrada (NF)</button>
-          <button className="lm-btn lm-btn-red" onClick={() => { setForm({ ...BLANK, kind: "SAIDA" }); setModal("out"); }} data-testid="btn-exit"><Upload size={16} />Saída / Avaria</button>
+          <button className="lm-btn lm-btn-olive" onClick={() => { movementKeyRef.current = ""; setForm({ ...BLANK, kind: "ENTRADA" }); setEntryItems([BLANK_ENTRY_ITEM]); setModal("in"); }} data-testid="btn-entry"><Download size={16} />Entrada (NF)</button>
+          <button className="lm-btn lm-btn-red" onClick={() => { movementKeyRef.current = ""; setForm({ ...BLANK, kind: "SAIDA" }); setModal("out"); }} data-testid="btn-exit"><Upload size={16} />Saída / Avaria</button>
         </div>
       </div>
 
       <div className="lm-toolbar">
-        <button className="lm-btn lm-btn-outline" onClick={() => { setCountedQuantities({}); setReconciliationSearch(""); setReconciliationOpen(true); }} data-testid="btn-stock-reconciliation"><FileText size={15} />Conferência de estoque</button>
+        <button className="lm-btn lm-btn-outline" onClick={() => { reconciliationKeyRef.current = ""; setCountedQuantities({}); setReconciliationSearch(""); setReconciliationOpen(true); }} data-testid="btn-stock-reconciliation"><FileText size={15} />Conferência de estoque</button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className="lm-btn lm-btn-outline" data-testid="stock-more-actions"><MoreHorizontal size={15} />Mais ações</button>
@@ -567,17 +609,18 @@ export default function Stock() {
                 </div>
                 <div className="lm-record-badges">
                   <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
+                  {m.isReversed && <span className="lm-record-badge">Estornado</span>}
                   <span className="lm-record-badge">Tam. {m.size || "—"}</span>
-                  <span className="lm-record-badge">
-                    {m.historyKind === "BALANCO" && m.previous_quantity != null && m.quantity_after != null
-                      ? `${m.previous_quantity} → ${m.quantity_after}`
-                      : `Qtd. ${m.qty}`}
-                  </span>
+                  <span className="lm-record-badge">Qtd. {m.qty}</span>
+                  {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
+                    <span className="lm-record-badge">Saldo {m.previous_quantity} → {m.quantity_after}</span>
+                  )}
                   {m.groupedCount > 1 && <span className="lm-record-badge">{m.groupedCount} movimentações</span>}
                 </div>
-                {(m.reason || m.nf) && (
-                  <p className="lm-record-meta">{[m.reason, m.nf ? `NF ${m.nf}` : ""].filter(Boolean).join(" · ")}
-                    {m.stock_sync_ignored && <span> (histórico, sem impacto no estoque)</span>}
+                {(m.reason || m.nf || m.created_by_name || m.reversed_by_name) && (
+                  <p className="lm-record-meta">
+                    {[m.reason, m.nf ? `NF ${m.nf}` : "", m.created_by_name ? `por ${m.created_by_name}` : "", m.reversed_by_name ? `estornado por ${m.reversed_by_name}` : ""].filter(Boolean).join(" · ")}
+                    {m.stock_sync_ignored && <span> (baixa mantida; pedido voltou para Anotado sem movimentar)</span>}
                   </p>
                 )}
                 {m.expectedQty != null && (
@@ -605,8 +648,8 @@ export default function Stock() {
                           {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
                         </button>
                       )}
-                      {!m.order_id && (
-                        <button type="button" className="lm-card-act danger" aria-label="Excluir movimentação e estornar estoque" title="Excluir movimentação" onClick={() => delMov(m.id)}><Trash2 size={16} /></button>
+                      {!m.order_id && !m.isReversed && !m.isReversal && (
+                        <button type="button" className="lm-card-act danger" aria-label="Estornar movimentação" title="Estornar movimentação" onClick={() => delMov(m.id)}><RotateCcw size={16} /></button>
                       )}
                     </div>
                 </div>
@@ -702,18 +745,24 @@ export default function Stock() {
           </table>
         ) : (
           <table className="lm-table">
-            <thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th>Tam</th><th>Qtd.</th><th>Venda</th><th>Motivo</th><th>NF</th><th></th></tr></thead>
+            <thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th>Tam</th><th>Qtd.</th><th>Venda</th><th>Motivo</th><th>Usuário</th><th>NF</th><th></th></tr></thead>
             <tbody>
               {movs.map((m) => (
                 <tr key={m.id}>
                   <td className="text-xs whitespace-nowrap">{formatDate(m.created_at)}</td>
-                  <td><span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span></td>
+                  <td>
+                    <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
+                    {m.isReversed && <div className="text-xs text-purple-900 mt-1">Estornado</div>}
+                  </td>
                   <td className="font-head">{m.product_name}{m.order_id && <button className="ml-2 inline-flex items-center gap-1 text-xs underline" onClick={() => printOrder(m.order_id)} title="Abrir impressão A4 do pedido"><ExternalLink size={12} />Pedido #{m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}</button>}</td>
                   <td><span className="chip">{m.size}</span></td>
                   <td>
-                    {m.historyKind === "BALANCO" && m.previous_quantity != null && m.quantity_after != null
-                      ? <span className="whitespace-nowrap"><span className="font-semibold text-red-700">{m.previous_quantity}</span><span className="mx-1 text-neutral-400">→</span><span className="font-semibold text-green-700">{m.quantity_after}</span></span>
-                      : <>{m.qty}</>}
+                    <div>{m.qty}</div>
+                    {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
+                      <div className="text-xs whitespace-nowrap text-neutral-500">
+                        Saldo {m.previous_quantity} → {m.quantity_after}
+                      </div>
+                    )}
                     {m.groupedCount > 1 && <div className="text-xs text-neutral-500">{m.groupedCount} movimentações</div>}
                   </td>
                   <td>
@@ -727,11 +776,16 @@ export default function Stock() {
                   <td className="text-sm">
                     {m.reason}
                     {m.stock_sync_ignored && (
-                      <span className="ml-1 text-xs text-neutral-500" title="Registro histórico que não altera o estoque atual">
-                        (histórico, sem impacto no estoque)
+                      <span className="ml-1 text-xs text-neutral-500" title="A baixa foi mantida quando o pedido voltou para Anotado">
+                        (baixa mantida; pedido em Anotado)
                       </span>
                     )}
-                  </td><td>{m.nf}</td>
+                  </td>
+                  <td className="text-sm">
+                    {m.created_by_name || "—"}
+                    {m.reversed_by_name && <div className="text-xs text-neutral-500">Estornado por {m.reversed_by_name}</div>}
+                  </td>
+                  <td>{m.nf}</td>
                   <td className="whitespace-nowrap">
                     {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
                       <button
@@ -743,11 +797,11 @@ export default function Stock() {
                         {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
                       </button>
                     )}
-                    {!m.order_id && <button className="p-1 hover:bg-red-100 rounded" onClick={() => delMov(m.id)} aria-label="Excluir movimentação e estornar estoque"><Trash2 size={14} /></button>}
+                    {!m.order_id && !m.isReversed && !m.isReversal && <button className="p-1 hover:bg-purple-100 rounded" onClick={() => delMov(m.id)} aria-label="Estornar movimentação" title="Estornar movimentação"><RotateCcw size={14} /></button>}
                   </td>
                 </tr>
               ))}
-              {movs.length === 0 && <tr><td colSpan={9} className="text-center text-neutral-500 py-8">Sem movimentações.</td></tr>}
+              {movs.length === 0 && <tr><td colSpan={10} className="text-center text-neutral-500 py-8">Sem movimentações.</td></tr>}
             </tbody>
           </table>
         )}
@@ -776,15 +830,15 @@ export default function Stock() {
                         <ProductSearchSelect
                           products={products}
                           value={item.product_id}
-                          onChange={(productId) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, product_id: productId, size: "" } : entry))}
+                          onChange={(productId) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, product_id: productId, size: "", idempotency_key: "" } : entry))}
                           inputClassName="lm-input"
                           testid={index === 0 ? "mov-product" : `mov-product-${index}`}
                         />
                         <div className="grid grid-cols-[1fr_120px] gap-2">
-                          <select className="lm-input" value={item.size} onChange={(e) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, size: e.target.value } : entry))} data-testid={index === 0 ? "mov-size" : `mov-size-${index}`}>
+                          <select className="lm-input" value={item.size} onChange={(e) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, size: e.target.value, idempotency_key: "" } : entry))} data-testid={index === 0 ? "mov-size" : `mov-size-${index}`}>
                             <option value="">— Tamanho —</option>{(itemProduct?.sizes || []).map((s) => <option key={s.size} value={s.size}>{s.size} (atual {s.stock})</option>)}
                           </select>
-                          <input className="lm-input" type="number" min="0.01" step="any" placeholder="Quantidade" value={item.qty} onChange={(e) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, qty: e.target.value } : entry))} data-testid={index === 0 ? "mov-qty" : `mov-qty-${index}`} />
+                          <input className="lm-input" type="number" min="1" step="1" inputMode="numeric" placeholder="Quantidade" value={item.qty} onChange={(e) => setEntryItems(entryItems.map((entry, itemIndex) => itemIndex === index ? { ...entry, qty: e.target.value, idempotency_key: "" } : entry))} data-testid={index === 0 ? "mov-qty" : `mov-qty-${index}`} />
                         </div>
                       </div>
                     );
@@ -799,23 +853,23 @@ export default function Stock() {
                 <ProductSearchSelect
                   products={products}
                   value={form.product_id}
-                  onChange={(productId) => setForm({ ...form, product_id: productId, size: "" })}
+                  onChange={(productId) => { movementKeyRef.current = ""; setForm({ ...form, product_id: productId, size: "" }); }}
                   inputClassName="lm-input"
                   testid="mov-product"
                 />
-                <select className="lm-input" value={form.size} onChange={(e) => setForm({ ...form, size: e.target.value })} data-testid="mov-size">
+                <select className="lm-input" value={form.size} onChange={(e) => { movementKeyRef.current = ""; setForm({ ...form, size: e.target.value }); }} data-testid="mov-size">
                   <option value="">— Tamanho —</option>{(product?.sizes || []).map((s) => <option key={s.size} value={s.size}>{s.size} (atual {s.stock})</option>)}
                 </select>
-                <input className="lm-input" type="number" min="1" placeholder="Quantidade" value={form.qty} onChange={(e) => setForm({ ...form, qty: Number(e.target.value) })} data-testid="mov-qty" />
+                <input className="lm-input" type="number" min="1" step="1" inputMode="numeric" placeholder="Quantidade" value={form.qty} onChange={(e) => { movementKeyRef.current = ""; setForm({ ...form, qty: e.target.value }); }} data-testid="mov-qty" />
               </>
             )}
-            {modal === "in" && <input className="lm-input" placeholder="Número da NF" value={form.nf} onChange={(e) => setForm({ ...form, nf: e.target.value })} data-testid="mov-nf" />}
+            {modal === "in" && <input className="lm-input" placeholder="Número da NF" value={form.nf} onChange={(e) => { setEntryItems((items) => items.map((item) => ({ ...item, idempotency_key: "" }))); setForm({ ...form, nf: e.target.value }); }} data-testid="mov-nf" />}
             {modal === "out" && (
-              <select className="lm-input" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })} data-testid="mov-kind">
+              <select className="lm-input" value={form.kind} onChange={(e) => { movementKeyRef.current = ""; setForm({ ...form, kind: e.target.value }); }} data-testid="mov-kind">
                 <option value="SAIDA">Saída manual</option><option value="AVARIA">Avaria</option>
               </select>
             )}
-            <input className="lm-input" placeholder="Observação / motivo" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="mov-reason" />
+            <input className="lm-input" placeholder="Observação / motivo" value={form.reason} onChange={(e) => { movementKeyRef.current = ""; setEntryItems((items) => items.map((item) => ({ ...item, idempotency_key: "" }))); setForm({ ...form, reason: e.target.value }); }} data-testid="mov-reason" />
             <button className={`lm-btn w-full justify-center ${modal === "in" ? "lm-btn-olive" : "lm-btn-red"}`} onClick={submit} disabled={isPending("movement")} data-testid="mov-submit">
               {isPending("movement") ? "Registrando..." : "Registrar"}
             </button>
@@ -945,9 +999,10 @@ export default function Stock() {
                         className="lm-input !w-32"
                         type="number"
                         min="0"
-                        step="any"
+                        step="1"
+                        inputMode="numeric"
                         value={countedQuantities[row.id] ?? ""}
-                        onChange={(event) => setCountedQuantities((current) => ({ ...current, [row.id]: event.target.value }))}
+                        onChange={(event) => { reconciliationKeyRef.current = ""; setCountedQuantities((current) => ({ ...current, [row.id]: event.target.value })); }}
                         aria-label={`Contagem de ${row.name}, tamanho ${row.size}`}
                         data-testid={`stock-count-${row.id}`}
                       />

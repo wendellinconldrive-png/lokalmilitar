@@ -16,6 +16,8 @@ import {
   stockShareSizes,
 } from "@/lib/productStockShare";
 import { LOGO_DATA_URL } from "@/lib/logoData";
+import { newIdempotencyKey } from "@/lib/idempotency";
+import { buildProductPayload, validateProductGrade } from "@/lib/productForm";
 
 const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
@@ -78,11 +80,15 @@ function LinkPicker({ editing, setEditing, products }) {
 function DesmontarDialog({ product, onClose, onDone, byId }) {
   const [size, setSize] = useState("");
   const [qty, setQty] = useState(1);
+  const idempotencyKeyRef = useRef("");
   const { run: withSubmitLock, isPending } = useSubmitLock();
   if (!product) return null;
   const run = () => withSubmitLock("submit", async () => {
     try {
-      await api.post(`/products/${product.id}/desmontar`, { size, qty });
+      idempotencyKeyRef.current ||= newIdempotencyKey();
+      await api.post(`/products/${product.id}/desmontar`, {
+        size, qty, idempotency_key: idempotencyKeyRef.current,
+      });
       toast.success("Desmontagem realizada"); onDone();
     } catch (e) { toast.error(e.response?.data?.detail || "Erro na desmontagem"); }
   });
@@ -92,13 +98,13 @@ function DesmontarDialog({ product, onClose, onDone, byId }) {
         <DialogHeader><DialogTitle className="font-head">Desmontar {product.name}</DialogTitle></DialogHeader>
         <div className="text-sm">Gera +1 de: <b>{product.linked_ids.map((id) => byId[id]?.name).filter(Boolean).join(" + ")}</b> por unidade.</div>
         <Field label="Tamanho">
-          <select className="lm-input" value={size} onChange={(e) => setSize(e.target.value)} data-testid="desmontar-size">
+          <select className="lm-input" value={size} onChange={(e) => { idempotencyKeyRef.current = ""; setSize(e.target.value); }} data-testid="desmontar-size">
             <option value="">—</option>
             {(product.sizes || []).map((s) => <option key={s.size} value={s.size}>{s.size} (estoque {s.stock})</option>)}
           </select>
         </Field>
-        <Field label="Quantidade"><input type="number" min="1" className="lm-input" value={qty} onChange={(e) => setQty(Number(e.target.value))} data-testid="desmontar-qty" /></Field>
-        <button className="lm-btn lm-btn-olive justify-center" disabled={!size || isPending("submit")} onClick={run} data-testid="desmontar-confirm">
+        <Field label="Quantidade"><input type="number" min="1" step="1" inputMode="numeric" className="lm-input" value={qty} onChange={(e) => { idempotencyKeyRef.current = ""; setQty(Number(e.target.value)); }} data-testid="desmontar-qty" /></Field>
+        <button className="lm-btn lm-btn-olive justify-center" disabled={!size || !Number.isInteger(qty) || qty <= 0 || isPending("submit")} onClick={run} data-testid="desmontar-confirm">
           <Scissors size={15} />{isPending("submit") ? "Desmontando..." : "Desmontar"}
         </button>
       </DialogContent>
@@ -109,6 +115,7 @@ function DesmontarDialog({ product, onClose, onDone, byId }) {
 function MontarDialog({ product, onClose, onDone, byId }) {
   const [size, setSize] = useState("");
   const [qty, setQty] = useState(1);
+  const idempotencyKeyRef = useRef("");
   const { run: withSubmitLock, isPending } = useSubmitLock();
   if (!product) return null;
   const components = product.linked_ids.map((id) => byId[id]).filter(Boolean);
@@ -123,7 +130,10 @@ function MontarDialog({ product, onClose, onDone, byId }) {
   );
   const run = () => withSubmitLock("submit", async () => {
     try {
-      await api.post(`/products/${product.id}/montar`, { size, qty });
+      idempotencyKeyRef.current ||= newIdempotencyKey();
+      await api.post(`/products/${product.id}/montar`, {
+        size, qty, idempotency_key: idempotencyKeyRef.current,
+      });
       toast.success("Montagem realizada");
       onDone();
     } catch (error) {
@@ -136,7 +146,7 @@ function MontarDialog({ product, onClose, onDone, byId }) {
         <DialogHeader><DialogTitle className="font-head">Montar {product.name}</DialogTitle></DialogHeader>
         <div className="text-sm">Consome por unidade: <b>{components.map((component) => component.name).join(" + ")}</b></div>
         <Field label="Tamanho">
-          <select className="lm-input" value={size} onChange={(event) => setSize(event.target.value)} data-testid="montar-size">
+          <select className="lm-input" value={size} onChange={(event) => { idempotencyKeyRef.current = ""; setSize(event.target.value); }} data-testid="montar-size">
             <option value="">—</option>
             {product.sizes.map((item) => <option key={item.size} value={item.size}>{item.size} (estoque do produto {item.stock})</option>)}
           </select>
@@ -148,7 +158,7 @@ function MontarDialog({ product, onClose, onDone, byId }) {
             </div>
           ))}
         </div>
-        <Field label="Quantidade"><input type="number" min="1" step="1" className="lm-input" value={qty} onChange={(event) => setQty(Number(event.target.value))} data-testid="montar-qty" /></Field>
+        <Field label="Quantidade"><input type="number" min="1" step="1" inputMode="numeric" className="lm-input" value={qty} onChange={(event) => { idempotencyKeyRef.current = ""; setQty(Number(event.target.value)); }} data-testid="montar-qty" /></Field>
         <button className="lm-btn lm-btn-olive justify-center" disabled={!canAssemble || isPending("submit")} onClick={run} data-testid="montar-confirm">
           <PackagePlus size={15} />{isPending("submit") ? "Montando..." : "Montar"}
         </button>
@@ -276,13 +286,14 @@ export default function Products() {
 
   const save = () => withSubmitLock("save", async () => {
     if (!editing.name || !editing.sku) return toast.error("Nome e SKU obrigatórios");
-    const { stock_min, ...product } = editing;
-    product.sizes = (product.sizes || []).map((size) => ({ ...size, stock_min: Number(stock_min || 0) }));
+    const gradeError = validateProductGrade(editing);
+    if (gradeError) return toast.error(gradeError);
+    const product = buildProductPayload(editing);
     try {
       if (editing.id) await api.put(`/products/${editing.id}`, product);
       else await api.post("/products", product);
       toast.success("Produto salvo"); setEditing(null); load();
-    } catch { toast.error("Erro ao salvar"); }
+    } catch (error) { toast.error(error.response?.data?.detail || "Erro ao salvar"); }
   });
   const openEdit = async (productId) => {
     try {
@@ -653,14 +664,28 @@ export default function Products() {
                   <button key={s} type="button" className="chip hover:bg-[#d8cfbc]" onClick={() => addSize(s)} data-testid={`p-grid-${s}`}>+ {s}</button>
                 ))}</div>}
                 <Field label="Estoque mínimo por variação">
-                  <input type="number" min="0" className="lm-input" value={editing.stock_min ?? 0} onChange={(e) => setEditing({ ...editing, stock_min: Number(e.target.value) })} data-testid="p-min" />
+                  <input type="number" min="0" step="1" inputMode="numeric" className="lm-input" value={editing.stock_min ?? 0} onChange={(e) => setEditing({ ...editing, stock_min: Number(e.target.value) })} data-testid="p-min" />
                   <span className="text-xs text-neutral-500">Este mínimo será aplicado a cada tamanho do produto.</span>
                 </Field>
                 {editing.sizes.length > 0 && <div className="grid grid-cols-3 gap-2 mt-2 font-head text-[11px] text-neutral-600"><span>Tamanho</span><span>Estoque</span><span></span></div>}
+                {editing.id && (
+                  <p className="text-xs text-neutral-500 mt-1">
+                    O estoque é somente leitura na edição. Ajuste o saldo pelo Estoque
+                    (entrada, saída ou conferência), para ficar registrado no histórico.
+                  </p>
+                )}
                 {editing.sizes.map((s, i) => (
                   <div key={i} className="grid grid-cols-3 gap-2 mt-1 items-center">
                     <input className="lm-input" value={s.size} onChange={(e) => setSize(i, { size: e.target.value })} data-testid={`p-size-${i}`} />
-                    <input type="number" className="lm-input" value={s.stock} onChange={(e) => setSize(i, { stock: Number(e.target.value) })} data-testid={`p-stock-${i}`} />
+                    <input
+                      type="number" min="0" step="1" inputMode="numeric"
+                      className={`lm-input ${editing.id ? "bg-neutral-100 text-neutral-500" : ""}`}
+                      value={s.stock}
+                      readOnly={Boolean(editing.id)}
+                      title={editing.id ? "Saldo atual (ajuste pelo Estoque)" : "Estoque inicial"}
+                      onChange={(e) => setSize(i, { stock: Number(e.target.value) })}
+                      data-testid={`p-stock-${i}`}
+                    />
                     <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, sizes: editing.sizes.filter((_, x) => x !== i) })}>remover</button>
                   </div>
                 ))}

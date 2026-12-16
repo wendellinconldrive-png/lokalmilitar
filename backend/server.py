@@ -46,6 +46,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from bson import ObjectId, json_util
 from gridfs.errors import NoFile
@@ -743,11 +744,30 @@ class StockMovement(BaseModel):
     product_name: str
     sku: Optional[str] = None
     size: Optional[str] = None
+    stock_size: Optional[str] = None
     qty: float = 0
-    kind: str = "ENTRADA"  # ENTRADA | SAIDA | AVARIA | DESMONTAGEM | TROCA
+    # ENTRADA | SAIDA | AVARIA | DESMONTAGEM_* | MONTAGEM_* | ESTORNO
+    kind: str = "ENTRADA"
     reason: Optional[str] = None
     nf: Optional[str] = None
     order_id: Optional[str] = None
+    # Rastreabilidade: quem lançou e o saldo do tamanho antes/depois.
+    # Movimentos antigos não têm esses campos (leitura compatível).
+    created_by: Optional[str] = None
+    created_by_name: Optional[str] = None
+    previous_quantity: Optional[float] = None
+    quantity_after: Optional[float] = None
+    stock_delta: Optional[float] = None
+    # Estorno: o movimento original nunca é apagado; ele é marcado como
+    # estornado e um movimento ESTORNO (reversal_of) desfaz o efeito.
+    reversal_of: Optional[str] = None
+    reversed_at: Optional[str] = None
+    reversed_by: Optional[str] = None
+    reversed_by_name: Optional[str] = None
+    reversal_movement_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    idempotency_fingerprint: Optional[str] = None
+    stock_applied: Optional[bool] = None
     created_at: str = Field(default_factory=now_iso)
 
 class StockCountItem(BaseModel):
@@ -757,6 +777,7 @@ class StockCountItem(BaseModel):
 
 class StockCountRequest(BaseModel):
     items: List[StockCountItem]
+    idempotency_key: Optional[str] = None
 
 class TripDestination(BaseModel):
     destination_type: str
@@ -852,6 +873,7 @@ class DayClosureInput(BaseModel):
 class ManualMontageInput(BaseModel):
     size: str
     qty: int = Field(default=1, ge=1)
+    idempotency_key: Optional[str] = None
 
 class DataResetInput(BaseModel):
     groups: List[str]
@@ -1851,20 +1873,158 @@ def validate_product_photo_url(photo_url: Optional[str]) -> Optional[str]:
         raise HTTPException(400, "Informe um link público de imagem começando com http:// ou https://") from error
     return photo_url
 
+def _clean_number(value):
+    number = float(value)
+    return int(number) if number.is_integer() else number
+
+def _integer_quantity(value, label: str, *, minimum: int = 0) -> int:
+    """Quantidade de estoque: inteiro obrigatório (aceita "3" e 3.0)."""
+    if isinstance(value, bool) or value is None:
+        raise HTTPException(400, f"{label} deve ser um número inteiro maior ou igual a {minimum}")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{label} deve ser um número inteiro maior ou igual a {minimum}")
+    if not math.isfinite(number) or number != int(number) or number < minimum:
+        raise HTTPException(400, f"{label} deve ser um número inteiro maior ou igual a {minimum}")
+    return int(number)
+
+def _validate_size_grade(sizes, *, stock_required: bool = True) -> List[dict]:
+    """Valida a grade: tamanho único (sem duplicar por caixa) e quantidades
+    inteiras >= 0. O tamanho "" (legado, produto sem variação) é aceito."""
+    if sizes is None:
+        return []
+    if not isinstance(sizes, list):
+        raise HTTPException(400, "A grade de tamanhos é inválida")
+    validated = []
+    seen = set()
+    for entry in sizes:
+        if not isinstance(entry, dict) or "size" not in entry:
+            raise HTTPException(400, "Cada tamanho da grade deve informar o tamanho")
+        size = entry["size"]
+        if not isinstance(size, str):
+            raise HTTPException(400, "O tamanho deve ser um texto")
+        size = size.strip()
+        key = size.casefold()
+        if key in seen:
+            raise HTTPException(400, f"Tamanho duplicado na grade: {size or '(sem tamanho)'}")
+        seen.add(key)
+        item = {"size": size}
+        if stock_required or "stock" in entry:
+            item["stock"] = _integer_quantity(entry.get("stock", 0), f"O estoque do tamanho {size or '-'}")
+        if "stock_min" in entry and entry["stock_min"] is not None:
+            item["stock_min"] = _integer_quantity(
+                entry["stock_min"], f"O estoque mínimo do tamanho {size or '-'}"
+            )
+        validated.append(item)
+    return validated
+
+async def _ensure_sku_available(sku: str, *, exclude_product_id: Optional[str] = None):
+    """SKU único (sem diferenciar caixa). A checagem é na aplicação, sem
+    índice único obrigatório: se já houver duplicados antigos em produção,
+    o sistema continua subindo e só bloqueia cadastros/alterações novas."""
+    normalized = str(sku or "").strip()
+    if not normalized:
+        raise HTTPException(400, "Informe o SKU do produto")
+    query = {"sku": {"$regex": f"^{re.escape(normalized)}$", "$options": "i"}}
+    if exclude_product_id:
+        query["id"] = {"$ne": exclude_product_id}
+    existing = await db.products.find_one(query, {"_id": 0, "id": 1, "name": 1})
+    if existing:
+        raise HTTPException(409, f"Já existe um produto com o SKU {normalized}: {existing.get('name')}")
+
 @api.post("/products")
 async def create_product(payload: dict, user: dict = Depends(get_current_user)):
     validate_product_photo_url(payload.get("photo_url"))
+    payload = dict(payload)
+    payload["sizes"] = [
+        {**entry, "stock_min": entry.get("stock_min", 0)}
+        for entry in _validate_size_grade(payload.get("sizes", []))
+    ]
+    await _ensure_sku_available(payload.get("sku"))
     obj = Product(**payload)
     doc = obj.model_dump()
     await db.products.insert_one(doc)
+    # Estoque inicial entra no histórico como ENTRADA, com responsável e
+    # saldo anterior/posterior, em vez de nascer sem rastro.
+    try:
+        for entry in doc.get("sizes", []):
+            if entry.get("stock"):
+                await _insert_movement(
+                    doc, entry["size"], entry["stock"], "ENTRADA",
+                    "Estoque inicial do cadastro do produto",
+                    user=user, previous_quantity=0, quantity_after=entry["stock"],
+                )
+    except Exception:
+        await db.products.delete_one({"id": doc["id"]})
+        raise
     return strip_mongo(doc)
 
 @api.put("/products/{pid}")
 async def update_product(pid: str, payload: dict, user: dict = Depends(get_current_user)):
+    existing = await db.products.find_one({"id": pid}, {"_id": 0})
+    if not existing:
+        raise HTTPException(404, "Produto não encontrado")
     allowed_fields = set(Product.model_fields) - {"id", "created_at"}
     payload = {key: value for key, value in payload.items() if key in allowed_fields}
     if "photo_url" in payload:
         validate_product_photo_url(payload["photo_url"])
+    if "sku" in payload:
+        new_sku = str(payload["sku"] or "").strip()
+        # Manter o próprio SKU é sempre permitido, mesmo se houver um
+        # duplicado antigo em produção; trocar para um SKU de outro
+        # produto é bloqueado.
+        if new_sku.casefold() != str(existing.get("sku") or "").strip().casefold():
+            await _ensure_sku_available(new_sku, exclude_product_id=pid)
+        payload["sku"] = new_sku
+    if "sizes" in payload:
+        # Editar o cadastro NUNCA altera saldo: a quantidade de cada tamanho
+        # existente é preservada do banco, ignorando o que vier no payload
+        # (a tela pode estar aberta há tempo, com saldo velho). Tamanho novo
+        # nasce zerado e tamanho com saldo não pode ser removido; ajuste de
+        # quantidade só por conferência ou entrada/saída manual, com
+        # movimento registrado.
+        requested = _validate_size_grade(payload["sizes"], stock_required=False)
+        existing_by_key = {
+            str(entry.get("size") or "").strip().casefold(): entry
+            for entry in existing.get("sizes", [])
+        }
+        merged = []
+        for entry in requested:
+            current = existing_by_key.get(entry["size"].casefold())
+            if current is not None:
+                merged.append({
+                    "size": current.get("size"),
+                    "stock": current.get("stock", 0),
+                    "stock_min": entry.get("stock_min", current.get("stock_min", 0)),
+                })
+            else:
+                if entry.get("stock"):
+                    raise HTTPException(
+                        400,
+                        f"O tamanho novo {entry['size'] or '-'} nasce com estoque zero; "
+                        "registre a quantidade por Entrada de estoque",
+                    )
+                merged.append({
+                    "size": entry["size"],
+                    "stock": 0,
+                    "stock_min": entry.get("stock_min", 0),
+                })
+        kept_keys = {str(entry["size"] or "").strip().casefold() for entry in merged}
+        for entry in existing.get("sizes", []):
+            key = str(entry.get("size") or "").strip().casefold()
+            if key not in kept_keys and float(entry.get("stock", 0) or 0) != 0:
+                raise HTTPException(
+                    400,
+                    f"Não é possível remover o tamanho {entry.get('size') or '-'} "
+                    f"com estoque {_clean_number(entry.get('stock', 0))}; "
+                    "zere o saldo pela conferência ou saída antes de remover",
+                )
+        payload["sizes"] = merged
+    # Valida os demais campos (preço/custo/comissão >= 0 etc.) sem gravar
+    # campos legados que o modelo não conhece.
+    candidate = {**existing, **payload}
+    Product(**{key: candidate[key] for key in Product.model_fields if key in candidate})
     result = await db.products.update_one(
         {"id": pid},
         {"$set": payload, "$unset": {"photo": ""}},
@@ -1881,8 +2041,14 @@ async def delete_product(pid: str, request: Request, user: dict = Depends(requir
     return {"deleted": result.deleted_count}
 
 async def _change_stock(product_id: str, size: Optional[str], delta: float, prevent_negative: bool = False):
-    """Adjust product size stock by delta (positive=add, negative=subtract)."""
+    """Ajusta o saldo de um tamanho e devolve (saldo_anterior, saldo_posterior).
+
+    A leitura do saldo anterior é atômica com a atualização (find_one_and_update
+    devolvendo o documento anterior), para o histórico registrar antes/depois
+    corretos mesmo com operações concorrentes.
+    """
     size_key = size if size is not None else "-"
+    delta = _clean_number(delta)
     size_filter = {"size": size_key}
     if prevent_negative and delta < 0:
         size_filter["stock"] = {"$gte": -delta}
@@ -1891,28 +2057,38 @@ async def _change_stock(product_id: str, size: Optional[str], delta: float, prev
         if prevent_negative and delta < 0
         else {"sizes.size": size_key}
     )
-    result = await db.products.update_one(
-        {"id": product_id, **size_query},
-        {"$inc": {"sizes.$.stock": delta}},
-    )
-    if result.matched_count:
-        return True
-
-    if delta >= 0 or not prevent_negative:
-        result = await db.products.update_one(
-            {"id": product_id, "sizes.size": {"$ne": size_key}},
-            {"$push": {"sizes": {"size": size_key, "stock": delta, "stock_min": 0}}},
+    for _attempt in range(2):
+        before_doc = await db.products.find_one_and_update(
+            {"id": product_id, **size_query},
+            {"$inc": {"sizes.$.stock": delta}},
+            projection={"sizes": 1},
+            return_document=ReturnDocument.BEFORE,
         )
-        if result.matched_count:
-            return True
-
-    # Another request may have added this size between the two atomic updates.
-    result = await db.products.update_one(
-        {"id": product_id, **size_query},
-        {"$inc": {"sizes.$.stock": delta}},
-    )
-    if result.matched_count:
-        return True
+        if before_doc is not None:
+            entry = next(
+                (item for item in before_doc.get("sizes", []) if item.get("size") == size_key),
+                None,
+            )
+            before = float((entry or {}).get("stock", 0) or 0)
+            return _clean_number(before), _clean_number(before + delta)
+        if delta >= 0 or not prevent_negative:
+            # Tamanho ainda não cadastrado: cria a variação já com o delta.
+            created_doc = await db.products.find_one_and_update(
+                {"id": product_id, "sizes.size": {"$ne": size_key}},
+                {"$push": {"sizes": {"size": size_key, "stock": delta, "stock_min": 0}}},
+                projection={"sizes": 1},
+                return_document=ReturnDocument.BEFORE,
+            )
+            if created_doc is not None:
+                return 0, delta
+        # Outra operação pode ter criado o tamanho entre as duas tentativas.
+    if prevent_negative and delta < 0:
+        product = await db.products.find_one({"id": product_id}, {"_id": 0, "name": 1})
+        if product:
+            raise HTTPException(
+                400,
+                f"Estoque insuficiente de {product.get('name')} tamanho {size_key}",
+            )
     raise HTTPException(409, f"Não foi possível atualizar o estoque do produto {product_id}")
 
 async def _stock_of(product_id: str, size: Optional[str]) -> float:
@@ -1925,29 +2101,195 @@ async def _stock_of(product_id: str, size: Optional[str]) -> float:
             return float(s.get("stock", 0))
     return 0
 
-async def _log_mov(prod: dict, size, qty, kind, reason, order_id=None):
-    await db.stock_movements.insert_one({
-        "id": new_id(), "product_id": prod["id"], "product_name": prod.get("name"),
-        "sku": prod.get("sku"), "size": size,
-        "stock_size": size if size is not None else "-", "qty": qty, "kind": kind,
-        "reason": reason, "order_id": order_id, "created_at": now_iso()
-    })
+def _movement_user_fields(user: Optional[dict]) -> dict:
+    if not user:
+        return {"created_by": None, "created_by_name": None}
+    return {
+        "created_by": user.get("id"),
+        "created_by_name": user.get("name") or user.get("email") or user.get("id"),
+    }
 
-async def _desmontar(parent: dict, size, reason: str, order_id=None, prevent_negative: bool = False) -> List[str]:
+def _stock_movement_delta(movement: dict) -> float:
+    if movement.get("stock_delta") is not None:
+        return float(movement["stock_delta"])
+    qty = abs(float(movement.get("qty", 0)))
+    if movement.get("kind") in ("ENTRADA", "DESMONTAGEM_ENTRADA", "DESMONTAGEM_INV", "MONTAGEM_ENTRADA"):
+        return qty
+    return -qty
+
+def _movement_stock_size(movement: dict):
+    if movement.get("stock_size") is not None:
+        return movement["stock_size"]
+    return movement.get("size") or "-"
+
+async def _insert_movement(
+    prod: dict, size, delta, kind, reason, order_id=None, *,
+    user: Optional[dict] = None, previous_quantity=None, quantity_after=None,
+    nf=None, extra: Optional[dict] = None,
+) -> dict:
+    doc = {
+        "id": new_id(),
+        "product_id": prod["id"],
+        "product_name": prod.get("name"),
+        "sku": prod.get("sku"),
+        "size": size,
+        "stock_size": size if size is not None else "-",
+        "qty": _clean_number(abs(float(delta))),
+        "stock_delta": _clean_number(delta),
+        "kind": kind,
+        "reason": reason,
+        "nf": nf,
+        "order_id": order_id,
+        "previous_quantity": previous_quantity,
+        "quantity_after": quantity_after,
+        "stock_applied": True,
+        **_movement_user_fields(user),
+        "created_at": now_iso(),
+    }
+    if extra:
+        doc.update(extra)
+    await db.stock_movements.insert_one(doc)
+    return doc
+
+async def _move_stock(
+    prod: dict, size, delta, kind, reason, order_id=None, *,
+    user: Optional[dict] = None, prevent_negative: bool = False,
+    nf=None, extra: Optional[dict] = None,
+) -> dict:
+    """Altera o saldo e registra o movimento (usuário + antes/depois).
+
+    Sem transação Mongo (o ambiente não garante): se gravar o movimento
+    falhar depois de alterar o saldo, o saldo é compensado de volta.
+    """
+    before, after = await _change_stock(
+        prod["id"], size, delta, prevent_negative=prevent_negative
+    )
+    try:
+        return await _insert_movement(
+            prod, size, delta, kind, reason, order_id,
+            user=user, previous_quantity=before, quantity_after=after,
+            nf=nf, extra=extra,
+        )
+    except Exception:
+        await _change_stock(prod["id"], size, -delta)
+        raise
+
+async def _log_mov(prod: dict, size, qty, kind, reason, order_id=None, user=None):
+    """Compatibilidade: registra movimento já aplicado sem saldo antes/depois."""
+    delta = qty if kind in ("ENTRADA", "DESMONTAGEM_ENTRADA", "MONTAGEM_ENTRADA") else -qty
+    return await _insert_movement(prod, size, delta, kind, reason, order_id, user=user)
+
+def _active_movement_filter(extra: Optional[dict] = None) -> dict:
+    """Movimentos com efeito vigente no saldo: exclui estornados e os
+    próprios movimentos de ESTORNO (que já cancelam o original).
+
+    `reversed_at` pode estar ausente (movimentos antigos/internos) ou
+    explicitamente None (lançamento manual via modelo); os dois casos são
+    movimento vigente.
+    """
+    query = {
+        "$or": [
+            {"reversed_at": {"$exists": False}},
+            {"reversed_at": None},
+        ],
+        "kind": {"$ne": "ESTORNO"},
+    }
+    if extra:
+        query.update(extra)
+    return query
+
+async def _reverse_movement(movement: dict, user: Optional[dict] = None, reason: Optional[str] = None):
+    """Estorna um movimento sem apagá-lo: desfaz o efeito no saldo, grava um
+    movimento ESTORNO vinculado e marca o original como estornado.
+
+    Devolve o movimento de estorno, ou None se já estava estornado.
+    O claim (reversal_started_at) evita estorno duplo concorrente.
+    """
+    if movement.get("kind") == "ESTORNO" or movement.get("reversed_at"):
+        return None
+    stale_before = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    claimed = await db.stock_movements.update_one(
+        {
+            "id": movement["id"],
+            "$and": [
+                {
+                    "$or": [
+                        {"reversed_at": {"$exists": False}},
+                        {"reversed_at": None},
+                    ]
+                },
+                {
+                    "$or": [
+                        {"reversal_started_at": {"$exists": False}},
+                        {"reversal_started_at": None},
+                        {"reversal_started_at": {"$lte": stale_before}},
+                    ]
+                },
+            ],
+        },
+        {"$set": {"reversal_started_at": now_iso()}},
+    )
+    if not claimed.matched_count:
+        current = await db.stock_movements.find_one({"id": movement["id"]}, {"_id": 0})
+        if current and current.get("reversed_at"):
+            return None
+        raise HTTPException(409, "Esta movimentação já está sendo estornada; tente novamente")
+    delta = _stock_movement_delta(movement)
+    size = _movement_stock_size(movement)
+    product = await db.products.find_one({"id": movement["product_id"]}, {"_id": 0}) or {
+        "id": movement["product_id"],
+        "name": movement.get("product_name"),
+        "sku": movement.get("sku"),
+    }
+    before, after = await _change_stock(movement["product_id"], size, -delta)
+    try:
+        reversal = await _insert_movement(
+            product, movement.get("size"), -delta, "ESTORNO",
+            reason or f"Estorno de {movement.get('kind')} — {movement.get('reason') or 'movimentação de estoque'}",
+            movement.get("order_id"),
+            user=user, previous_quantity=before, quantity_after=after,
+            nf=movement.get("nf"),
+            extra={"reversal_of": movement["id"], "stock_size": size},
+        )
+    except Exception:
+        await _change_stock(movement["product_id"], size, delta)
+        await db.stock_movements.update_one(
+            {"id": movement["id"]}, {"$unset": {"reversal_started_at": ""}}
+        )
+        raise
+    await db.stock_movements.update_one(
+        {"id": movement["id"]},
+        {
+            "$set": {
+                "reversed_at": now_iso(),
+                "reversed_by": (user or {}).get("id"),
+                "reversed_by_name": (user or {}).get("name") or (user or {}).get("email"),
+                "reversal_movement_id": reversal["id"],
+            },
+            "$unset": {"reversal_started_at": ""},
+        },
+    )
+    return reversal
+
+async def _desmontar(parent: dict, size, reason: str, order_id=None, prevent_negative: bool = False, user=None) -> List[str]:
     """Remove 1 parent unit of `size` and add 1 of each linked product of the same size."""
-    await _change_stock(parent["id"], size, -1, prevent_negative=prevent_negative)
-    await _log_mov(parent, size, 1, "DESMONTAGEM_SAIDA", reason, order_id)
+    await _move_stock(
+        parent, size, -1, "DESMONTAGEM_SAIDA", reason, order_id,
+        user=user, prevent_negative=prevent_negative,
+    )
     names = []
     for cid in parent.get("linked_ids", []):
         child = await db.products.find_one({"id": cid}, {"_id": 0})
         if not child:
             continue
-        await _change_stock(cid, size, 1)
-        await _log_mov(child, size, 1, "DESMONTAGEM_ENTRADA", f"Desmontagem de {parent.get('name')} {size}", order_id)
+        await _move_stock(
+            child, size, 1, "DESMONTAGEM_ENTRADA",
+            f"Desmontagem de {parent.get('name')} {size}", order_id, user=user,
+        )
         names.append(child.get("name"))
     return names
 
-async def _montar(parent: dict, size, reason: str) -> List[str]:
+async def _montar(parent: dict, size, reason: str, user=None) -> List[str]:
     """Remove one of each linked component and add one assembled parent unit."""
     component_ids = parent.get("linked_ids") or []
     if not component_ids:
@@ -1977,19 +2319,15 @@ async def _montar(parent: dict, size, reason: str) -> List[str]:
         raise HTTPException(400, f"Tamanho {size} não cadastrado no produto {parent.get('name')}")
 
     for component in components:
-        await _change_stock(component["id"], size, -1)
-        await _log_mov(
-            component,
-            size,
-            1,
-            "MONTAGEM_SAIDA",
+        await _move_stock(
+            component, size, -1, "MONTAGEM_SAIDA",
             f"Montagem de {parent.get('name')} {size}",
+            user=user, prevent_negative=True,
         )
-    await _change_stock(parent["id"], size, 1)
-    await _log_mov(parent, size, 1, "MONTAGEM_ENTRADA", reason)
+    await _move_stock(parent, size, 1, "MONTAGEM_ENTRADA", reason, user=user)
     return [component.get("name") for component in components]
 
-async def _cover_shortage(prod: dict, size, qty: float, order: dict, log: List[str]):
+async def _cover_shortage(prod: dict, size, qty: float, order: dict, log: List[str], user=None):
     """If stock is insufficient, disassemble linked parent products of the same size."""
     missing = qty - await _stock_of(prod["id"], size)
     if missing <= 0:
@@ -2003,35 +2341,142 @@ async def _cover_shortage(prod: dict, size, qty: float, order: dict, log: List[s
                 f"Desmontagem automática p/ pedido #{order.get('number')}",
                 order["id"],
                 prevent_negative=True,
+                user=user,
             )
             log.append(f"{parent.get('name')} {size} desmontada → +1 {' / +1 '.join(names)}")
             missing -= 1
         if missing <= 0:
             break
 
+# ---------- Idempotência de operações de estoque ----------
+_STOCK_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
+
+def _normalize_stock_idempotency_key(value):
+    if value is None or str(value).strip() == "":
+        return None
+    key = str(value).strip()
+    if not _STOCK_IDEMPOTENCY_KEY_RE.match(key):
+        raise HTTPException(422, "Chave de idempotência inválida")
+    return key
+
+def _idempotency_fingerprint(payload: dict) -> str:
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+async def _claim_stock_operation(user: dict, operation: str, key, fingerprint: str, total_qty: int = 1):
+    """Reserva uma operação idempotente (conferência/montar/desmontar).
+
+    Devolve None sem chave; o documento da operação quando ela já foi
+    concluída (o chamador devolve o resultado guardado) ou quando esta
+    chamada assumiu a execução (status in_progress, com completed_qty para
+    retomar montar/desmontar de onde parou).
+    """
+    if not key:
+        return None
+    query = {"created_by": user["id"], "operation": operation, "idempotency_key": key}
+    existing = await db.stock_operations.find_one(query)
+    if existing is None:
+        doc = {
+            "id": new_id(),
+            **query,
+            "created_by_name": user.get("name") or user.get("email"),
+            "fingerprint": fingerprint,
+            "status": "in_progress",
+            "total_qty": total_qty,
+            "completed_qty": 0,
+            "result": None,
+            "started_at": now_iso(),
+            "created_at": now_iso(),
+        }
+        try:
+            await db.stock_operations.insert_one(doc)
+            return doc
+        except DuplicateKeyError:
+            existing = await db.stock_operations.find_one(query)
+            if existing is None:
+                raise
+    if existing.get("fingerprint") != fingerprint:
+        raise HTTPException(409, "Chave de idempotência já usada com dados diferentes")
+    if existing.get("status") == "completed":
+        return existing
+    stale_before = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    if existing.get("status") == "in_progress" and str(existing.get("started_at") or "") > stale_before:
+        raise HTTPException(409, "Esta operação já está em andamento; aguarde e confira o estoque")
+    claimed = await db.stock_operations.find_one_and_update(
+        {"_id": existing["_id"], "status": existing.get("status"), "started_at": existing.get("started_at")},
+        {"$set": {"status": "in_progress", "started_at": now_iso()}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if claimed is None:
+        raise HTTPException(409, "Esta operação já está em andamento; aguarde e confira o estoque")
+    return claimed
+
+async def _complete_stock_operation(operation_doc, result: dict):
+    if operation_doc:
+        await db.stock_operations.update_one(
+            {"id": operation_doc["id"]},
+            {"$set": {"status": "completed", "result": result, "completed_at": now_iso()}},
+        )
+
+async def _fail_stock_operation(operation_doc):
+    if operation_doc:
+        await db.stock_operations.update_one(
+            {"id": operation_doc["id"]},
+            {"$set": {"status": "failed", "failed_at": now_iso()}},
+        )
 
 # ---------- Stock movements ----------
-def _stock_movement_delta(movement: dict) -> float:
-    qty = abs(float(movement.get("qty", 0)))
-    if movement.get("kind") in ("ENTRADA", "DESMONTAGEM_ENTRADA", "DESMONTAGEM_INV", "MONTAGEM_ENTRADA"):
-        return qty
-    return -qty
-
-def _movement_stock_size(movement: dict):
-    if movement.get("stock_size") is not None:
-        return movement["stock_size"]
-    return movement.get("size") or "-"
+_MOVEMENT_INTERNAL_FIELDS = {
+    "_id": 0,
+    "idempotency_key": 0,
+    "idempotency_fingerprint": 0,
+    "applying_started_at": 0,
+    "reversal_started_at": 0,
+}
 
 @api.get("/stock_movements")
 async def list_stock(user: dict = Depends(get_current_user)):
-    return await db.stock_movements.find({}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    # Movimentos ainda não aplicados (lançamento manual interrompido) não
+    # aparecem no histórico; registros antigos sem stock_applied aparecem.
+    return await db.stock_movements.find(
+        {"stock_applied": {"$ne": False}}, _MOVEMENT_INTERNAL_FIELDS
+    ).sort("created_at", -1).to_list(5000)
 
 @api.post("/stock_movements")
-async def create_stock(payload: dict, user: dict = Depends(get_current_user)):
+async def create_stock(
+    payload: dict,
+    user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+):
+    payload = dict(payload)
+    key = _normalize_stock_idempotency_key(
+        idempotency_key or payload.pop("idempotency_key", None)
+    )
+    payload.pop("id", None)
+    for internal_field in (
+        "created_by",
+        "created_by_name",
+        "previous_quantity",
+        "quantity_after",
+        "stock_delta",
+        "stock_size",
+        "reversal_of",
+        "reversed_at",
+        "reversed_by",
+        "reversed_by_name",
+        "reversal_movement_id",
+        "idempotency_fingerprint",
+        "stock_applied",
+        "created_at",
+    ):
+        payload.pop(internal_field, None)
+    # O nome/SKU vêm do cadastro do produto abaixo; o cliente não precisa
+    # (e não deve poder) informar um nome divergente no lançamento manual.
+    payload["product_name"] = ""
     obj = StockMovement(**payload)
     doc = obj.model_dump()
-    if doc["qty"] <= 0:
-        raise HTTPException(400, "A quantidade deve ser maior que zero")
+    qty = _integer_quantity(doc["qty"], "A quantidade", minimum=1)
+    doc["qty"] = qty
     if doc["kind"] not in ("ENTRADA", "SAIDA", "AVARIA"):
         raise HTTPException(400, "Tipo de movimentação inválido")
     if doc["order_id"]:
@@ -2041,101 +2486,180 @@ async def create_stock(payload: dict, user: dict = Depends(get_current_user)):
         raise HTTPException(404, "Produto não encontrado")
     if product.get("sizes") and not any(size.get("size") == doc.get("size") for size in product["sizes"]):
         raise HTTPException(400, "Tamanho não cadastrado para este produto")
+    doc["product_name"] = product.get("name")
+    doc["sku"] = product.get("sku")
     doc["stock_size"] = doc.get("size") if doc.get("size") is not None else "-"
-    await db.stock_movements.insert_one(doc)
-    delta = _stock_movement_delta(doc)
-    await _change_stock(doc["product_id"], doc.get("size"), delta)
-    return strip_mongo(doc)
+    doc["stock_delta"] = qty if doc["kind"] == "ENTRADA" else -qty
+    doc.update(_movement_user_fields(user))
+    doc["idempotency_key"] = key
+    doc["idempotency_fingerprint"] = _idempotency_fingerprint({
+        "product_id": doc["product_id"], "size": doc.get("size"), "qty": qty,
+        "kind": doc["kind"], "nf": doc.get("nf"), "reason": doc.get("reason"),
+    }) if key else None
+    doc["stock_applied"] = False
+    doc["previous_quantity"] = None
+    doc["quantity_after"] = None
+
+    # Grava o movimento antes de mexer no saldo: o índice único
+    # (usuário + chave) garante que um retry não duplique o lançamento.
+    movement = None
+    if key:
+        movement = await db.stock_movements.find_one(
+            {"created_by": user["id"], "idempotency_key": key}
+        )
+        if movement and movement.get("idempotency_fingerprint") != doc["idempotency_fingerprint"]:
+            raise HTTPException(409, "Chave de idempotência já usada com dados diferentes")
+    if movement is None:
+        try:
+            await db.stock_movements.insert_one(doc)
+            movement = doc
+        except DuplicateKeyError:
+            movement = await db.stock_movements.find_one(
+                {"created_by": user["id"], "idempotency_key": key}
+            )
+            if movement is None:
+                raise
+            if movement.get("idempotency_fingerprint") != doc["idempotency_fingerprint"]:
+                raise HTTPException(409, "Chave de idempotência já usada com dados diferentes")
+    if movement.get("stock_applied") is True:
+        return {key_: value for key_, value in movement.items() if key_ not in _MOVEMENT_INTERNAL_FIELDS}
+
+    stale_before = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    claimed = await db.stock_movements.update_one(
+        {
+            "id": movement["id"],
+            "stock_applied": {"$ne": True},
+            "$or": [
+                {"applying_started_at": {"$exists": False}},
+                {"applying_started_at": None},
+                {"applying_started_at": {"$lte": stale_before}},
+            ],
+        },
+        {"$set": {"applying_started_at": now_iso()}},
+    )
+    if not claimed.matched_count:
+        raise HTTPException(409, "Este lançamento já está em andamento; aguarde e confira o estoque")
+    try:
+        before, after = await _change_stock(
+            movement["product_id"], movement.get("size"),
+            _stock_movement_delta(movement), prevent_negative=True,
+        )
+    except Exception:
+        await db.stock_movements.update_one(
+            {"id": movement["id"]}, {"$unset": {"applying_started_at": ""}}
+        )
+        raise
+    await db.stock_movements.update_one(
+        {"id": movement["id"]},
+        {
+            "$set": {
+                "stock_applied": True,
+                "previous_quantity": before,
+                "quantity_after": after,
+            },
+            "$unset": {"applying_started_at": ""},
+        },
+    )
+    saved = await db.stock_movements.find_one(
+        {"id": movement["id"]}, _MOVEMENT_INTERNAL_FIELDS
+    )
+    return saved
 
 @api.post("/stock_movements/reconcile")
-async def reconcile_stock(payload: StockCountRequest, user: dict = Depends(get_current_user)):
+async def reconcile_stock(
+    payload: StockCountRequest,
+    user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+):
     if not payload.items:
         raise HTTPException(400, "Informe ao menos uma quantidade para conferência")
-
-    seen_items = set()
-    validated_items = []
-    for item in payload.items:
-        key = (item.product_id, item.size)
-        if key in seen_items:
-            raise HTTPException(400, "O mesmo produto e tamanho foi informado mais de uma vez")
-        seen_items.add(key)
-
-        product = await db.products.find_one({"id": item.product_id}, {"_id": 0})
-        if not product:
-            raise HTTPException(404, f"Produto não encontrado: {item.product_id}")
-        size = next((entry for entry in product.get("sizes", []) if entry.get("size") == item.size), None)
-        if size is None:
-            raise HTTPException(400, f"Tamanho {item.size} não cadastrado para {product.get('name')}")
-        current_quantity = float(size.get("stock", 0))
-        validated_items.append((item, product, current_quantity))
-
-    applied = []
-    movement_ids = []
-    updated = 0
-    for item, product, current_quantity in validated_items:
-        difference = item.quantity - current_quantity
-        if difference == 0:
-            continue
-
-        result = await db.products.update_one(
-            {
-                "id": item.product_id,
-                "sizes": {"$elemMatch": {"size": item.size, "stock": current_quantity}},
-            },
-            {"$set": {"sizes.$.stock": item.quantity}},
+    key = _normalize_stock_idempotency_key(idempotency_key or payload.idempotency_key)
+    fingerprint = _idempotency_fingerprint({
+        "items": sorted(
+            ({"product_id": item.product_id, "size": item.size, "quantity": _clean_number(item.quantity)}
+             for item in payload.items),
+            key=lambda item: (item["product_id"], item["size"]),
         )
-        if not result.matched_count:
-            for applied_item in reversed(applied):
-                await db.products.update_one(
-                    {
-                        "id": applied_item["product_id"],
-                        "sizes": {"$elemMatch": {"size": applied_item["size"]}},
-                    },
-                    {"$set": {"sizes.$.stock": applied_item["current_quantity"]}},
-                )
-            if movement_ids:
-                await db.stock_movements.delete_many({"id": {"$in": movement_ids}})
-            raise HTTPException(
-                409,
-                f"O estoque de {product.get('name')} tamanho {item.size} mudou durante a conferência. "
-                f"{updated} ajuste(s) anterior(es) já foram aplicados; atualize os dados e confira novamente.",
-            )
+    })
+    operation = await _claim_stock_operation(user, "reconcile", key, fingerprint)
+    if operation and operation.get("status") == "completed":
+        return operation.get("result") or {"updated": 0}
 
-        movement_id = new_id()
-        try:
-            await db.stock_movements.insert_one({
-                "id": movement_id,
-                "product_id": product["id"],
-                "product_name": product.get("name"),
-                "sku": product.get("sku"),
-                "size": item.size,
-                "stock_size": item.size,
-                "qty": abs(difference),
-                "kind": "ENTRADA" if difference > 0 else "SAIDA",
-                "previous_quantity": current_quantity,
-                "quantity_after": item.quantity,
-                "reason": "Ajuste por conferência de estoque",
-                "order_id": None,
-                "created_at": now_iso(),
-            })
-        except Exception:
-            await db.products.update_one(
+    try:
+        seen_items = set()
+        validated_items = []
+        for item in payload.items:
+            quantity = _integer_quantity(
+                item.quantity, f"A quantidade contada do tamanho {item.size}"
+            )
+            item_key = (item.product_id, item.size)
+            if item_key in seen_items:
+                raise HTTPException(400, "O mesmo produto e tamanho foi informado mais de uma vez")
+            seen_items.add(item_key)
+
+            product = await db.products.find_one({"id": item.product_id}, {"_id": 0})
+            if not product:
+                raise HTTPException(404, f"Produto não encontrado: {item.product_id}")
+            size = next((entry for entry in product.get("sizes", []) if entry.get("size") == item.size), None)
+            if size is None:
+                raise HTTPException(400, f"Tamanho {item.size} não cadastrado para {product.get('name')}")
+            current_quantity = float(size.get("stock", 0))
+            validated_items.append((item, product, current_quantity, quantity))
+
+        applied_movements = []
+        updated = 0
+        for item, product, current_quantity, quantity in validated_items:
+            difference = quantity - current_quantity
+            if difference == 0:
+                continue
+
+            result = await db.products.update_one(
                 {
                     "id": item.product_id,
-                    "sizes": {"$elemMatch": {"size": item.size}},
+                    "sizes": {"$elemMatch": {"size": item.size, "stock": current_quantity}},
                 },
-                {"$set": {"sizes.$.stock": current_quantity}},
+                {"$set": {"sizes.$.stock": quantity}},
             )
-            raise
-        movement_ids.append(movement_id)
-        applied.append({
-            "product_id": item.product_id,
-            "size": item.size,
-            "current_quantity": current_quantity,
-        })
-        updated += 1
+            if not result.matched_count:
+                # Desfaz os ajustes já feitos com estornos registrados,
+                # preservando qualquer movimentação concorrente legítima.
+                for applied_movement in reversed(applied_movements):
+                    await _reverse_movement(
+                        applied_movement, user,
+                        "Estorno de conferência interrompida por conflito",
+                    )
+                raise HTTPException(
+                    409,
+                    f"O estoque de {product.get('name')} tamanho {item.size} mudou durante a conferência. "
+                    f"Os {updated} ajuste(s) anterior(es) foram estornados; atualize os dados e confira novamente.",
+                )
 
-    return {"updated": updated}
+            try:
+                movement = await _insert_movement(
+                    product, item.size, difference,
+                    "ENTRADA" if difference > 0 else "SAIDA",
+                    "Ajuste por conferência de estoque",
+                    user=user,
+                    previous_quantity=_clean_number(current_quantity),
+                    quantity_after=quantity,
+                )
+            except Exception:
+                await _change_stock(item.product_id, item.size, -difference)
+                for applied_movement in reversed(applied_movements):
+                    await _reverse_movement(
+                        applied_movement, user,
+                        "Estorno de conferência interrompida por erro",
+                    )
+                raise
+            applied_movements.append(movement)
+            updated += 1
+    except Exception:
+        await _fail_stock_operation(operation)
+        raise
+
+    result = {"updated": updated}
+    await _complete_stock_operation(operation, result)
+    return result
 
 @api.delete("/stock_movements/{mid}")
 async def del_stock(mid: str, request: Request, user: dict = Depends(require_admin)):
@@ -2144,33 +2668,73 @@ async def del_stock(mid: str, request: Request, user: dict = Depends(require_adm
         raise HTTPException(404, "Movimentação não encontrada")
     if movement.get("order_id"):
         raise HTTPException(400, "Exclua o pedido relacionado para estornar esta movimentação")
-    await _change_stock(
-        movement["product_id"],
-        _movement_stock_size(movement),
-        -_stock_movement_delta(movement),
+    if movement.get("kind") == "ESTORNO":
+        raise HTTPException(400, "Um estorno não pode ser estornado")
+    if movement.get("reversed_at"):
+        raise HTTPException(409, "Esta movimentação já foi estornada")
+    if movement.get("stock_applied") is False:
+        raise HTTPException(409, "Esta movimentação ainda não foi aplicada ao estoque")
+    # Não apaga mais o registro: grava o estorno e marca o original.
+    reversal = await _reverse_movement(
+        movement, user, "Estorno manual de movimentação de estoque"
     )
-    await db.stock_movements.delete_one({"id": mid})
     await audit_log("record.delete", user, request, {"collection": "stock_movements", "item_id": mid})
-    return {"deleted": 1}
+    return {
+        "deleted": 1,
+        "reversed": 1,
+        "movement": {
+            key: value for key, value in (reversal or {}).items()
+            if key not in _MOVEMENT_INTERNAL_FIELDS
+        },
+    }
 
 @api.post("/products/{pid}/desmontar")
-async def desmontar_manual(pid: str, payload: dict, user: dict = Depends(get_current_user)):
+async def desmontar_manual(
+    pid: str,
+    payload: dict,
+    user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+):
     size = payload.get("size")
-    qty = int(payload.get("qty") or 1)
+    qty = _integer_quantity(payload.get("qty", 1), "A quantidade", minimum=1)
+    if not size:
+        raise HTTPException(400, "Selecione um tamanho")
     p = await db.products.find_one({"id": pid}, {"_id": 0})
     if not p or not p.get("linked_ids"):
         raise HTTPException(400, "Produto sem vínculos de desmontagem")
-    if await _stock_of(pid, size) < qty:
-        raise HTTPException(400, f"Estoque insuficiente de {p.get('name')} tamanho {size}")
-    for _ in range(qty):
-        await _desmontar(p, size, "Desmontagem manual")
-    return {"ok": True}
+    if not any(item.get("size") == size for item in p.get("sizes", [])):
+        raise HTTPException(400, f"Tamanho {size} não cadastrado no produto {p.get('name')}")
+    key = _normalize_stock_idempotency_key(
+        idempotency_key or payload.get("idempotency_key")
+    )
+    fingerprint = _idempotency_fingerprint({"product_id": pid, "size": size, "qty": qty})
+    operation = await _claim_stock_operation(user, "desmontar", key, fingerprint, total_qty=qty)
+    if operation and operation.get("status") == "completed":
+        return operation.get("result") or {"ok": True}
+    completed = int((operation or {}).get("completed_qty") or 0)
+    try:
+        if await _stock_of(pid, size) < qty - completed:
+            raise HTTPException(400, f"Estoque insuficiente de {p.get('name')} tamanho {size}")
+        for _ in range(qty - completed):
+            await _desmontar(p, size, "Desmontagem manual", prevent_negative=True, user=user)
+            completed += 1
+            if operation:
+                await db.stock_operations.update_one(
+                    {"id": operation["id"]}, {"$set": {"completed_qty": completed}}
+                )
+    except Exception:
+        await _fail_stock_operation(operation)
+        raise
+    result = {"ok": True}
+    await _complete_stock_operation(operation, result)
+    return result
 
 @api.post("/products/{pid}/montar")
 async def montar_manual(
     pid: str,
     payload: ManualMontageInput,
     user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     size = payload.size
     qty = payload.qty
@@ -2183,24 +2747,41 @@ async def montar_manual(
         raise HTTPException(400, "Selecione um tamanho")
     if not any(item.get("size") == size for item in product.get("sizes", [])):
         raise HTTPException(400, f"Tamanho {size} não cadastrado no produto {product.get('name')}")
-    for component_id in product["linked_ids"]:
-        component = await db.products.find_one({"id": component_id}, {"_id": 0})
-        if not component:
-            raise HTTPException(400, f"Produto vinculado não encontrado: {component_id}")
-        if not any(item.get("size") == size for item in component.get("sizes", [])):
-            raise HTTPException(
-                400,
-                f"Tamanho {size} não cadastrado no componente {component.get('name')}",
-            )
-        if await _stock_of(component_id, size) < qty:
-            raise HTTPException(
-                400,
-                f"Estoque insuficiente de {component.get('name')} tamanho {size} para montar {qty} unidade(s)",
-            )
-
-    for _ in range(qty):
-        await _montar(product, size, "Montagem manual")
-    return {"ok": True}
+    key = _normalize_stock_idempotency_key(idempotency_key or payload.idempotency_key)
+    fingerprint = _idempotency_fingerprint({"product_id": pid, "size": size, "qty": qty})
+    operation = await _claim_stock_operation(user, "montar", key, fingerprint, total_qty=qty)
+    if operation and operation.get("status") == "completed":
+        return operation.get("result") or {"ok": True}
+    completed = int((operation or {}).get("completed_qty") or 0)
+    remaining = qty - completed
+    try:
+        for component_id in product["linked_ids"]:
+            component = await db.products.find_one({"id": component_id}, {"_id": 0})
+            if not component:
+                raise HTTPException(400, f"Produto vinculado não encontrado: {component_id}")
+            if not any(item.get("size") == size for item in component.get("sizes", [])):
+                raise HTTPException(
+                    400,
+                    f"Tamanho {size} não cadastrado no componente {component.get('name')}",
+                )
+            if await _stock_of(component_id, size) < remaining:
+                raise HTTPException(
+                    400,
+                    f"Estoque insuficiente de {component.get('name')} tamanho {size} para montar {qty} unidade(s)",
+                )
+        for _ in range(remaining):
+            await _montar(product, size, "Montagem manual", user=user)
+            completed += 1
+            if operation:
+                await db.stock_operations.update_one(
+                    {"id": operation["id"]}, {"$set": {"completed_qty": completed}}
+                )
+    except Exception:
+        await _fail_stock_operation(operation)
+        raise
+    result = {"ok": True}
+    await _complete_stock_operation(operation, result)
+    return result
 
 # ---------- Orders ----------
 async def _next_order_number() -> int:
@@ -2339,6 +2920,15 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
                 if not math.isfinite(unit_price) or unit_price <= 0:
                     raise HTTPException(422, "Informe um preço unitário maior que zero para os itens da venda")
 
+    if creating or "returned_items" in payload:
+        for item in order.get("returned_items") or []:
+            try:
+                quantity = float(item.get("qty", 1))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "A quantidade dos itens devolvidos deve ser um número inteiro maior que zero")
+            if not math.isfinite(quantity) or quantity <= 0 or quantity != int(quantity):
+                raise HTTPException(422, "A quantidade dos itens devolvidos deve ser um número inteiro maior que zero")
+
     subtotal = money(sum(float(it.get("qty", 1)) * float(it.get("unit_price", 0)) for it in items))
     discount = money(order.get("discount", 0))
     if not math.isfinite(discount) or discount < 0:
@@ -2346,6 +2936,101 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
     if discount > subtotal and (creating or "discount" in payload or "items" in payload):
         raise HTTPException(422, "O desconto não pode ser maior que o subtotal do pedido")
     return subtotal
+
+def _item_quantities(items) -> dict:
+    totals = {}
+    for item in items or []:
+        key = (item.get("product_id"), item.get("size"))
+        totals[key] = totals.get(key, 0) + float(item.get("qty", 1))
+    return totals
+
+async def _validate_returned_items(order: dict, payload: dict, old: Optional[dict] = None):
+    """Trava de devolução/troca: o acumulado devolvido de um item não pode
+    passar do que foi vendido no pedido original.
+
+    Troca/devolução avulsa (sem pedido de origem) continua permitida, como
+    hoje. Atualizações que não tocam nos campos de devolução (ex.: só
+    status de um pedido antigo) não são revalidadas. O momento do crédito
+    no estoque (Separado) não muda.
+    """
+    creating = old is None
+    touched = creating or any(
+        field in payload
+        for field in ("returned_items", "original_order_id", "avulsa", "type")
+    )
+    if not touched or order.get("status") == "Cancelado":
+        return
+    returned = _item_quantities(order.get("returned_items"))
+    if not returned:
+        return
+    order_type = order.get("type") or "VENDA"
+
+    if order_type in ("TROCA", "DEVOLUCAO"):
+        if order.get("avulsa"):
+            return
+        original_id = order.get("original_order_id")
+        if not original_id:
+            raise HTTPException(
+                422,
+                "Vincule a troca/devolução a um pedido de origem ou marque como avulsa",
+            )
+        if old is not None and original_id == old.get("id"):
+            raise HTTPException(422, "O pedido de origem não pode ser o próprio pedido")
+        original = await db.orders.find_one({"id": original_id}, {"_id": 0})
+        if not original:
+            raise HTTPException(422, "Pedido de origem da troca/devolução não encontrado")
+        if (original.get("type") or "VENDA") != "VENDA":
+            raise HTTPException(422, "O pedido de origem da troca/devolução deve ser uma venda")
+        sold = _item_quantities(original.get("items"))
+        already_returned = _item_quantities(original.get("returned_items"))
+        linked = await db.orders.find(
+            {
+                "original_order_id": original_id,
+                "type": {"$in": ["TROCA", "DEVOLUCAO"]},
+                "status": {"$ne": "Cancelado"},
+            },
+            {"_id": 0, "id": 1, "returned_items": 1},
+        ).to_list(5000)
+        for linked_order in linked:
+            if old is not None and linked_order.get("id") == old.get("id"):
+                continue
+            for key, quantity in _item_quantities(linked_order.get("returned_items")).items():
+                already_returned[key] = already_returned.get(key, 0) + quantity
+    elif order_type == "VENDA":
+        # Devolução registrada no próprio pedido de venda: limitada aos
+        # itens dele, somando as trocas/devoluções vinculadas.
+        sold = _item_quantities(order.get("items"))
+        already_returned = {}
+        if old is not None:
+            linked = await db.orders.find(
+                {
+                    "original_order_id": old.get("id"),
+                    "type": {"$in": ["TROCA", "DEVOLUCAO"]},
+                    "status": {"$ne": "Cancelado"},
+                },
+                {"_id": 0, "returned_items": 1},
+            ).to_list(5000)
+            for linked_order in linked:
+                for key, quantity in _item_quantities(linked_order.get("returned_items")).items():
+                    already_returned[key] = already_returned.get(key, 0) + quantity
+    else:
+        return
+
+    names = {
+        (item.get("product_id"), item.get("size")): item.get("name")
+        for item in order.get("returned_items") or []
+    }
+    for key, quantity in returned.items():
+        sold_quantity = sold.get(key, 0)
+        previous = already_returned.get(key, 0)
+        if previous + quantity > sold_quantity:
+            product_name = names.get(key) or key[0]
+            raise HTTPException(
+                422,
+                f"Devolução maior que a venda: {product_name} tamanho {key[1] or '-'} "
+                f"vendeu {_clean_number(sold_quantity)}, já devolveu {_clean_number(previous)} "
+                f"e esta devolução é de {_clean_number(quantity)}",
+            )
 
 async def _validate_order_stock(order: dict):
     items = order.get("items", []) + order.get("returned_items", [])
@@ -2387,10 +3072,9 @@ async def _validate_order_stock_availability(order: dict, exclude_order_id: Opti
             inventory.setdefault((product["id"], size_key), float(size.get("stock", 0)))
 
     if exclude_order_id:
-        movements = await db.stock_movements.find({
-            "order_id": exclude_order_id,
-            "stock_sync_ignored": {"$ne": True},
-        }).to_list(10000)
+        movements = await db.stock_movements.find(
+            _active_movement_filter({"order_id": exclude_order_id})
+        ).to_list(10000)
         for movement in movements:
             key = (movement.get("product_id"), _movement_stock_size(movement))
             if key in inventory:
@@ -2451,7 +3135,7 @@ async def _snapshot_order_commissions(items: list, previous_items: Optional[list
         snapshots.append({**item, "commission_value": float(commission)})
     return snapshots
 
-async def _apply_order_stock(order: dict):
+async def _apply_order_stock(order: dict, user: Optional[dict] = None):
     """Decrement stock for VENDA/TROCA out items; add for DEVOLUCAO/returned items."""
     products_by_id = await _validate_order_stock(order)
     log = order.get("log", [])
@@ -2468,52 +3152,29 @@ async def _apply_order_stock(order: dict):
         ) >= quantity
         for (product_id, size_name), quantity in sales_totals.items()
     )
-    if enough_stock_without_disassembly:
-        for item in sales:
-            product_id = item["product_id"]
-            size = item.get("size")
-            quantity = float(item.get("qty", 1))
-            product = products_by_id[item["product_id"]]
-            await _change_stock(product_id, size, -quantity, prevent_negative=True)
-            await _log_mov(
-                product,
-                size,
-                quantity,
-                "SAIDA",
-                f"{order.get('type')} pedido #{order.get('number')}",
-                order["id"],
-            )
-    else:
-        for item in sales:
-            product_id = item["product_id"]
-            size = item.get("size")
-            quantity = float(item.get("qty", 1))
-            product = products_by_id[product_id]
-            await _cover_shortage(product, size, quantity, order, log)
-            await _change_stock(product_id, size, -quantity, prevent_negative=True)
-            await _log_mov(
-                product,
-                size,
-                quantity,
-                "SAIDA",
-                f"{order.get('type')} pedido #{order.get('number')}",
-                order["id"],
-            )
+    for item in sales:
+        product_id = item["product_id"]
+        size = item.get("size")
+        quantity = float(item.get("qty", 1))
+        product = products_by_id[product_id]
+        if not enough_stock_without_disassembly:
+            await _cover_shortage(product, size, quantity, order, log, user=user)
+        await _move_stock(
+            product, size, -quantity, "SAIDA",
+            f"{order.get('type')} pedido #{order.get('number')}",
+            order["id"], user=user, prevent_negative=True,
+        )
 
     for ri in order.get("returned_items", []):
         pid = ri["product_id"]
         size = ri.get("size")
         qty = float(ri.get("qty", 1))
         prod = products_by_id[pid]
-        await _change_stock(pid, size, qty)
-        await db.stock_movements.insert_one({
-            "id": new_id(), "product_id": pid,
-            "product_name": prod.get("name"), "sku": prod.get("sku"),
-            "size": size, "stock_size": size if size is not None else "-",
-            "qty": qty, "kind": "ENTRADA",
-            "reason": f"Devolução pedido #{order.get('number')} - {ri.get('reason') or ''}",
-            "order_id": order["id"], "created_at": now_iso()
-        })
+        await _move_stock(
+            prod, size, qty, "ENTRADA",
+            f"Devolução pedido #{order.get('number')} - {ri.get('reason') or ''}",
+            order["id"], user=user,
+        )
     update = {"stock_applied": True}
     if log:
         update["log"] = log
@@ -2522,28 +3183,32 @@ async def _apply_order_stock(order: dict):
         {"$set": update, "$unset": {"stock_application_started_at": ""}},
     )
 
-async def _reverse_order_stock(order_id: str, mark_unapplied: bool = True):
-    movement_filter = {"order_id": order_id, "stock_sync_ignored": {"$ne": True}}
-    movements = await db.stock_movements.find(movement_filter).to_list(10000)
+async def _active_order_movements(order_id: str) -> list:
+    """Movimentos do pedido com efeito vigente no saldo, incluindo os
+    marcados como ignorados pelo "voltar para Anotado sem movimentar"
+    (o efeito deles continua no saldo). Estornados e ESTORNO ficam fora."""
+    return await db.stock_movements.find(
+        _active_movement_filter({"order_id": order_id})
+    ).sort("created_at", 1).to_list(10000)
+
+async def _reverse_order_stock(order_id: str, mark_unapplied: bool = True, user: Optional[dict] = None):
+    """Estorna todos os movimentos vigentes do pedido, sem apagar nenhum:
+    cada original é marcado como estornado e ganha um movimento ESTORNO."""
+    movements = await _active_order_movements(order_id)
     for movement in movements:
-        await _change_stock(
-            movement["product_id"],
-            _movement_stock_size(movement),
-            -_stock_movement_delta(movement),
+        await _reverse_movement(
+            movement, user, f"Estorno de movimentação do pedido ({movement.get('kind')})"
         )
-    if movements:
-        await db.stock_movements.delete_many(movement_filter)
     if mark_unapplied:
         await db.orders.update_one(
             {"id": order_id},
             {"$set": {"stock_applied": False}, "$unset": {"stock_application_started_at": ""}},
         )
 
-async def _cancel_order_stock(order_id: str):
-    movements = await db.stock_movements.find({
-        "order_id": order_id,
-        "stock_sync_ignored": {"$ne": True},
-    }).to_list(10000)
+async def _cancel_order_stock(order_id: str, user: Optional[dict] = None):
+    """Cancelar desfaz o pedido inteiro no estoque, incluindo a entrada do
+    item devolvido numa troca/devolução (antes ela ficava somada)."""
+    movements = await _active_order_movements(order_id)
     legacy_blank_size_returns = [
         movement for movement in movements
         if movement.get("kind") == "ENTRADA"
@@ -2551,6 +3216,8 @@ async def _cancel_order_stock(order_id: str):
         and not movement.get("size")
     ]
     for movement in legacy_blank_size_returns:
+        # Normalização legada: a devolução antiga sem tamanho foi creditada
+        # na variação "-" em vez da variação "" do produto.
         quantity = _stock_movement_delta(movement)
         await _change_stock(movement["product_id"], "-", -quantity)
         await _change_stock(movement["product_id"], "", quantity)
@@ -2558,29 +3225,20 @@ async def _cancel_order_stock(order_id: str):
             {"_id": movement["_id"]},
             {"$set": {"stock_size": ""}},
         )
-    outbound_movements = [
-        movement for movement in movements if movement.get("kind") != "ENTRADA"
-    ]
-    for movement in outbound_movements:
-        await _change_stock(
-            movement["product_id"],
-            _movement_stock_size(movement),
-            -_stock_movement_delta(movement),
+        movement["stock_size"] = ""
+    for movement in movements:
+        await _reverse_movement(
+            movement, user, "Estorno por cancelamento do pedido"
         )
-    if outbound_movements:
-        await db.stock_movements.delete_many({
-            "_id": {"$in": [movement["_id"] for movement in outbound_movements]}
-        })
     await db.orders.update_one(
         {"id": order_id},
         {"$set": {"stock_applied": False}, "$unset": {"stock_application_started_at": ""}},
     )
 
 async def _has_order_stock_movements(order_id: str) -> bool:
-    return await db.stock_movements.count_documents({
-        "order_id": order_id,
-        "stock_sync_ignored": {"$ne": True},
-    }) > 0
+    return await db.stock_movements.count_documents(
+        _active_movement_filter({"order_id": order_id})
+    ) > 0
 
 async def _order_stock_movements_match(order: dict) -> bool:
     expected = {}
@@ -2591,11 +3249,10 @@ async def _order_stock_movements_match(order: dict) -> bool:
 
     actual = {}
     movements = await db.stock_movements.find(
-        {
+        _active_movement_filter({
             "order_id": order["id"],
             "kind": {"$in": ["SAIDA", "ENTRADA"]},
-            "stock_sync_ignored": {"$ne": True},
-        },
+        }),
         {"_id": 0, "kind": 1, "product_id": 1, "size": 1, "stock_size": 1, "qty": 1},
     ).to_list(10000)
     for movement in movements:
@@ -2621,15 +3278,59 @@ async def _reset_incomplete_stock_application(order: dict) -> bool:
     )
     return result.matched_count > 0
 
-async def _sync_order_stock_to_status(order: dict):
+async def _claim_order_stock_operation(order_id: str) -> Optional[str]:
+    """Claim por pedido para qualquer operação de estoque (aplicar, estornar,
+    cancelar, excluir), evitando estorno/aplicação em dobro concorrente."""
+    token = new_id()
+    stale_before = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    result = await db.orders.update_one(
+        {
+            "id": order_id,
+            "$or": [
+                {"stock_operation_started_at": {"$exists": False}},
+                {"stock_operation_started_at": None},
+                {"stock_operation_started_at": {"$lte": stale_before}},
+            ],
+        },
+        {"$set": {"stock_operation_started_at": now_iso(), "stock_operation_token": token}},
+    )
+    return token if result.matched_count else None
+
+async def _release_order_stock_operation(order_id: str, token: Optional[str]):
+    if token:
+        await db.orders.update_one(
+            {"id": order_id, "stock_operation_token": token},
+            {"$unset": {"stock_operation_started_at": "", "stock_operation_token": ""}},
+        )
+
+async def _sync_order_stock_to_status(order: dict, user: Optional[dict] = None):
+    token = await _claim_order_stock_operation(order["id"])
+    if token is None:
+        raise HTTPException(409, "O estoque deste pedido está sendo atualizado; tente novamente")
+    try:
+        await _sync_order_stock_to_status_locked(order, user)
+    finally:
+        await _release_order_stock_operation(order["id"], token)
+
+async def _sync_order_stock_to_status_locked(order: dict, user: Optional[dict] = None):
     supported_order_type = order.get("type") in ("VENDA", "TROCA", "DEVOLUCAO")
     if order.get("status") == "Cancelado":
         if await _has_order_stock_movements(order["id"]) or order.get("stock_applied"):
-            await _cancel_order_stock(order["id"])
+            await _cancel_order_stock(order["id"], user=user)
         return
     if not _order_should_apply_stock(order) or not supported_order_type:
-        if await _has_order_stock_movements(order["id"]):
-            await _reverse_order_stock(order["id"])
+        movements = await _active_order_movements(order["id"])
+        if movements:
+            detached = any(movement.get("stock_sync_ignored") for movement in movements)
+            if detached and await _order_stock_movements_match(order):
+                # "Voltar para Anotado sem movimentar": o efeito continua no
+                # saldo e os itens não mudaram; nada a estornar nem reaplicar.
+                await db.orders.update_one(
+                    {"id": order["id"]},
+                    {"$set": {"stock_applied": True}, "$unset": {"stock_application_started_at": ""}},
+                )
+                return
+            await _reverse_order_stock(order["id"], user=user)
         elif order.get("stock_applied"):
             await db.orders.update_one(
                 {"id": order["id"]},
@@ -2638,9 +3339,20 @@ async def _sync_order_stock_to_status(order: dict):
         return
 
     if await _order_stock_movements_match(order):
+        # Inclui o caso preserve_stock: os movimentos ignorados já estão
+        # aplicados no saldo, então separar/entregar de novo NÃO baixa
+        # segunda vez; só reativa os movimentos.
+        await db.stock_movements.update_many(
+            {"order_id": order["id"], "stock_sync_ignored": True},
+            {"$unset": {
+                "stock_sync_ignored": "",
+                "stock_sync_ignored_at": "",
+                "stock_sync_ignored_by": "",
+            }},
+        )
         if order.get("stock_applied") is not True:
             await db.orders.update_one(
-                {"id": order["id"], "stock_applied": order.get("stock_applied")},
+                {"id": order["id"]},
                 {"$set": {"stock_applied": True}, "$unset": {"stock_application_started_at": ""}},
             )
         return
@@ -2652,11 +3364,11 @@ async def _sync_order_stock_to_status(order: dict):
         raise HTTPException(409, "O estoque deste pedido está sendo atualizado; tente novamente")
     try:
         if await _has_order_stock_movements(order["id"]):
-            await _reverse_order_stock(order["id"], mark_unapplied=False)
-        await _apply_order_stock(order)
+            await _reverse_order_stock(order["id"], mark_unapplied=False, user=user)
+        await _apply_order_stock(order, user=user)
     except Exception:
         if await _has_order_stock_movements(order["id"]):
-            await _reverse_order_stock(order["id"], mark_unapplied=False)
+            await _reverse_order_stock(order["id"], mark_unapplied=False, user=user)
         await _release_order_stock_claim(order["id"])
         raise
 
@@ -2786,6 +3498,7 @@ async def create_order(
         if not assigned_vendor:
             raise HTTPException(400, "O vendedor vinculado a este usuário não existe mais")
     _validate_order_payload(payload, payload)
+    await _validate_returned_items(payload, payload)
     if payload.get("items") or payload.get("returned_items"):
         await _validate_order_stock(payload)
     if payload.get("items"):
@@ -2840,7 +3553,7 @@ async def create_order(
             return existing
         raise
     try:
-        await _sync_order_stock_to_status(doc)
+        await _sync_order_stock_to_status(doc, user=user)
     except Exception:
         await db.orders.delete_one({"id": doc["id"]})
         raise
@@ -2896,6 +3609,7 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
     payload["discount"] = discount
     payload["total"] = money(max(0, subtotal - discount))
     candidate = {**old, **payload}
+    await _validate_returned_items(candidate, payload, old=old)
     if "items" in payload or "returned_items" in payload:
         await _validate_order_stock(candidate)
     if "items" in payload:
@@ -2938,7 +3652,9 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
     try:
         if preserve_stock:
             await db.stock_movements.update_many(
-                {"order_id": oid, "stock_sync_ignored": {"$ne": True}},
+                _active_movement_filter(
+                    {"order_id": oid, "stock_sync_ignored": {"$ne": True}}
+                ),
                 {"$set": {
                     "stock_sync_ignored": True,
                     "stock_sync_ignored_at": now_iso(),
@@ -2950,7 +3666,7 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
                 {"$set": {"stock_applied": False}, "$unset": {"stock_application_started_at": ""}},
             )
         else:
-            await _sync_order_stock_to_status(doc)
+            await _sync_order_stock_to_status(doc, user=user)
     except Exception:
         restore_fields = {key: old[key] for key in payload if key in old}
         unset_fields = {key: "" for key in payload if key not in old}
@@ -2993,7 +3709,7 @@ async def repair_order_stock(oid: str, user: dict = Depends(get_current_user)):
         raise HTTPException(404, "Pedido não encontrado")
     if not _order_is_fulfilled(order) or order.get("type") not in ("VENDA", "TROCA", "DEVOLUCAO"):
         raise HTTPException(400, "Somente pedidos concluídos podem ter a baixa corrigida")
-    await _sync_order_stock_to_status(order)
+    await _sync_order_stock_to_status(order, user=user)
     return await db.orders.find_one({"id": oid}, {"_id": 0})
 
 @api.post("/orders/{oid}/sync-stock-status")
@@ -3003,7 +3719,7 @@ async def sync_order_stock_status(oid: str, user: dict = Depends(get_current_use
     order = await db.orders.find_one({"id": oid}, {"_id": 0})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
-    await _sync_order_stock_to_status(order)
+    await _sync_order_stock_to_status(order, user=user)
     return await db.orders.find_one({"id": oid}, {"_id": 0})
 
 @api.post("/orders/{oid}/fulfill")
@@ -3076,9 +3792,18 @@ async def delete_order(oid: str, request: Request, user: dict = Depends(require_
     order = await db.orders.find_one({"id": oid})
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
-    if await _has_order_stock_movements(oid):
-        await _reverse_order_stock(oid)
-    await db.stock_movements.delete_many({"order_id": oid})
+    token = await _claim_order_stock_operation(oid)
+    if token is None:
+        raise HTTPException(409, "O estoque deste pedido está sendo atualizado; tente novamente")
+    try:
+        # Estorna tudo que ainda tem efeito no saldo, incluindo movimentos
+        # ignorados pelo preserve_stock. O histórico NÃO é apagado: os
+        # originais ficam marcados como estornados, com os ESTORNO ao lado.
+        if await _has_order_stock_movements(oid):
+            await _reverse_order_stock(oid, user=user)
+    except Exception:
+        await _release_order_stock_operation(oid, token)
+        raise
     await db.orders.delete_one({"id": oid})
     await _remove_order_delivery_trips(oid, user)
     await db.commissions.delete_many({"order_id": oid})
@@ -3122,7 +3847,9 @@ async def _record_commission(order: dict):
     returned_quantities = {}
     if returned_order_ids:
         movements = await db.stock_movements.find(
-            {"order_id": {"$in": returned_order_ids}, "kind": "ENTRADA"},
+            _active_movement_filter(
+                {"order_id": {"$in": returned_order_ids}, "kind": "ENTRADA"}
+            ),
             {"_id": 0, "product_id": 1, "size": 1, "qty": 1},
         ).to_list(10000)
         for movement in movements:
@@ -3722,7 +4449,7 @@ async def reset_data(payload: DataResetInput, request: Request, user: dict = Dep
         await db.counters.delete_one({"_id": "orders"})
 
     if "inventory" in selected:
-        for collection in ("products", "categories", "size_grids", "stock_movements"):
+        for collection in ("products", "categories", "size_grids", "stock_movements", "stock_operations"):
             deleted[collection] = await _delete_count(collection)
     elif "orders" in selected:
         deleted["stock_movements_for_orders"] = counts["order_stock_movements"]
@@ -3775,7 +4502,9 @@ def _business_date(value: Any) -> Optional[str]:
         return raw[:10]
 
 async def _build_day_closure(day: str, user: dict, existing: Optional[dict] = None) -> dict:
-    stock_movements = await db.stock_movements.find({}, {"_id": 0}).to_list(10000)
+    stock_movements = await db.stock_movements.find(
+        {"stock_applied": {"$ne": False}}, _MOVEMENT_INTERNAL_FIELDS
+    ).to_list(10000)
     expenses = await db.expenses.find({}, {"_id": 0}).to_list(5000)
     day_movements = [
         movement for movement in stock_movements
@@ -4411,7 +5140,6 @@ async def startup():
         await db.settings.insert_one(Settings().model_dump())
     # Indexes
     await db.users.create_index("email", unique=True)
-    await db.products.create_index("sku")
     await db.products.create_index("id")
     await db.orders.create_index("number")
     await db.orders.create_index("created_at")
@@ -4440,6 +5168,39 @@ async def startup():
     await db.commissions.create_index([("vendor_id", 1), ("created_at", -1)])
     await db.commissions.create_index("order_id")
     await db.stock_movements.create_index([("product_id", 1), ("created_at", -1)])
+    await db.stock_movements.create_index("order_id")
+    # Idempotência de estoque: uma chave por usuário gera no máximo um
+    # lançamento manual / uma operação de conferência/montagem/desmontagem.
+    await db.stock_movements.create_index(
+        [("created_by", 1), ("idempotency_key", 1)],
+        unique=True,
+        partialFilterExpression={"idempotency_key": {"$type": "string"}},
+        name="stock_movements_idempotency_key_unique",
+    )
+    await db.stock_operations.create_index(
+        [("created_by", 1), ("operation", 1), ("idempotency_key", 1)],
+        unique=True,
+        partialFilterExpression={"idempotency_key": {"$type": "string"}},
+        name="stock_operations_idempotency_key_unique",
+    )
+    # SKU único quando os dados permitem: se já houver duplicados antigos,
+    # o índice não é criado e a trava fica só na aplicação (sem derrubar
+    # a subida do sistema).
+    try:
+        existing_indexes = await db.products.index_information()
+        legacy_sku_index = existing_indexes.get("sku_1")
+        if legacy_sku_index and not legacy_sku_index.get("unique"):
+            await db.products.drop_index("sku_1")
+        await db.products.create_index(
+            "sku", unique=True, name="products_sku_unique",
+            partialFilterExpression={"sku": {"$type": "string", "$ne": ""}},
+        )
+    except PyMongoError:
+        logger.warning(
+            "Índice único de SKU não criado: já existem produtos com SKU duplicado "
+            "ou um índice de SKU incompatível."
+        )
+        await db.products.create_index("sku")
     await db.expenses.create_index([("type", 1), ("date", -1)])
     await db.dashboard_events.create_index([("event_date", -1), ("created_at", -1)])
     await db.audit_logs.create_index("created_at")

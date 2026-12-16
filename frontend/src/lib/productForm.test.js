@@ -1,0 +1,61 @@
+import { buildProductPayload, validateProductGrade } from "./productForm";
+
+describe("buildProductPayload", () => {
+  it("does not resend stock balances when editing a product", () => {
+    const payload = buildProductPayload({
+      id: "product-1",
+      name: "Farda",
+      sku: "F1",
+      stock_min: 2,
+      sizes: [
+        { size: "G", stock: 140, stock_min: 0 },
+        { size: "M", stock: 236, stock_min: 0 },
+      ],
+    });
+
+    expect(payload.sizes).toEqual([
+      { size: "G", stock_min: 2 },
+      { size: "M", stock_min: 2 },
+    ]);
+    expect(payload.stock_min).toBeUndefined();
+  });
+
+  it("keeps initial stock when creating a product", () => {
+    const payload = buildProductPayload({
+      name: "Farda",
+      sku: "F1",
+      stock_min: 1,
+      sizes: [{ size: "G", stock: 5 }],
+    });
+
+    expect(payload.sizes).toEqual([{ size: "G", stock: 5, stock_min: 1 }]);
+  });
+});
+
+describe("validateProductGrade", () => {
+  it("rejects duplicate sizes ignoring case", () => {
+    expect(validateProductGrade({
+      stock_min: 0,
+      sizes: [{ size: "XG", stock: 1 }, { size: "Xg", stock: 2 }],
+    })).toMatch(/duplicado/);
+  });
+
+  it("rejects fractional or negative initial stock", () => {
+    expect(validateProductGrade({
+      stock_min: 0,
+      sizes: [{ size: "G", stock: 1.5 }],
+    })).toMatch(/inteiro/);
+    expect(validateProductGrade({
+      stock_min: 0,
+      sizes: [{ size: "G", stock: -1 }],
+    })).toMatch(/inteiro/);
+  });
+
+  it("accepts a valid grade", () => {
+    expect(validateProductGrade({
+      id: "product-1",
+      stock_min: 2,
+      sizes: [{ size: "G", stock: 140 }, { size: "M", stock: 236 }],
+    })).toBeNull();
+  });
+});
