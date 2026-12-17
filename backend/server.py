@@ -333,13 +333,20 @@ async def get_current_user(
     if int(payload.get("tv", 0) or 0) != int(user.get("token_version", 0) or 0):
         raise HTTPException(401, "Session expired")
     user.pop("token_version", None)
-    can_register_dashboard_event = (
-        request.method == "POST" and request.url.path == "/api/dashboard/events"
+    # Visualizador só escreve no que é pessoal: evento do dashboard,
+    # a própria senha e as notificações do próprio navegador.
+    personal_write = (
+        (request.method == "POST" and request.url.path == "/api/dashboard/events")
+        or (request.method == "PUT" and request.url.path == "/api/auth/password")
+        or (
+            request.method in ("POST", "DELETE")
+            and request.url.path == "/api/notifications/push/subscribe"
+        )
     )
     if (
         request.method not in ("GET", "HEAD", "OPTIONS")
         and user.get("role") == "visualizador"
-        and not can_register_dashboard_event
+        and not personal_write
     ):
         raise HTTPException(403, "Seu acesso permite apenas visualizar o sistema")
     return user
@@ -864,7 +871,7 @@ class PaymentCycleCloseInput(BaseModel):
     commission_ids: List[str] = Field(default_factory=list, max_length=5000)
 
 class OrderNumberSequenceUpdate(BaseModel):
-    current_number: int = Field(ge=0)
+    current_number: int = Field(ge=0, le=999_999_999)
 
 class DayClosureInput(BaseModel):
     vehicle_id: str
@@ -1329,6 +1336,9 @@ async def list_users(user: dict = Depends(require_admin)):
 
 @api.post("/auth/users")
 async def create_user(payload: UserCreate, request: Request, user: dict = Depends(require_admin)):
+    if not payload.name.strip():
+        raise HTTPException(400, "Informe o nome do usuário")
+    payload.name = payload.name.strip()
     validate_new_password(payload.password)
     if payload.role not in ("admin", "vendedor", "visualizador"):
         raise HTTPException(400, "Perfil inválido")
@@ -1365,7 +1375,7 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
     upd = {k: v for k, v in payload.items() if k in ("name", "role", "email", "vendor_id")}
     if "role" in upd and upd["role"] not in ("admin", "vendedor", "visualizador"):
         raise HTTPException(400, "Perfil inválido")
-    target_user = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1})
+    target_user = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1, "email": 1})
     if not target_user:
         raise HTTPException(404, "Usuário não encontrado")
     target_role = upd.get("role", target_user.get("role"))
@@ -1377,7 +1387,9 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
         if await db.users.find_one({"vendor_id": upd["vendor_id"], "role": "vendedor", "id": {"$ne": uid}}):
             raise HTTPException(400, "Este vendedor já está vinculado a outro usuário")
     if "email" in upd:
-        upd["email"] = str(upd["email"]).lower()
+        upd["email"] = str(upd["email"]).strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", upd["email"]):
+            raise HTTPException(400, "Informe um e-mail válido")
         duplicate = await db.users.find_one({"email": upd["email"], "id": {"$ne": uid}})
         if duplicate:
             raise HTTPException(400, "E-mail já cadastrado")
@@ -1390,7 +1402,13 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
         upd["pending"] = upd["role"] == "visualizador"
         if upd["role"] != "vendedor":
             upd["vendor_id"] = None
-    revoke_sessions = bool(payload.get("password")) or "role" in upd or "email" in upd
+    # Só derruba as sessões do usuário se algo sensível mudou de verdade;
+    # a tela sempre envia e-mail/perfil, mesmo sem alteração.
+    revoke_sessions = (
+        bool(payload.get("password"))
+        or upd.get("role", target_user.get("role")) != target_user.get("role")
+        or upd.get("email", target_user.get("email")) != target_user.get("email")
+    )
     if payload.get("password"):
         validate_new_password(payload["password"])
         upd["password_hash"] = hash_pw(payload["password"])
@@ -1421,6 +1439,7 @@ async def delete_user(uid: str, request: Request, user: dict = Depends(require_a
             raise HTTPException(400, "É necessário manter pelo menos um administrador")
     result = await db.users.delete_one({"id": uid})
     if result.deleted_count:
+        await db.push_subscriptions.delete_many({"user_id": uid})
         await audit_log("auth.user_delete", user, request, {"target_user_id": uid})
     return {"deleted": result.deleted_count}
 
@@ -3507,7 +3526,19 @@ async def create_order(
     if assigned_vendor_id:
         payload["vendor_id"] = assigned_vendor_id
         payload["vendor_name"] = assigned_vendor["name"]
-    elif not payload.get("vendor_id"):
+    elif user.get("role") == "vendedor":
+        # Sem vínculo, a venda é do próprio usuário: não dá para lançar
+        # em nome de outro vendedor (comissão de terceiro).
+        payload["vendor_id"] = user["id"]
+        payload["vendor_name"] = user.get("name")
+    elif payload.get("vendor_id"):
+        chosen_vendor = await db.vendors.find_one(
+            {"id": payload["vendor_id"]}, {"_id": 0, "name": 1}
+        )
+        if not chosen_vendor:
+            raise HTTPException(400, "Vendedor do pedido não encontrado")
+        payload["vendor_name"] = chosen_vendor["name"]
+    else:
         payload["vendor_id"] = user["id"]
         payload["vendor_name"] = user.get("name")
     # compute totals
@@ -3948,17 +3979,47 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
         unauthorized = set(payload) - appearance_fields
         if unauthorized:
             raise HTTPException(403, "Somente administradores podem alterar os dados da loja")
+    text_fields = {
+        "store_name", "store_subtitle", "store_full_name", "cnpj", "phone",
+        "instagram", "address", "pix_key", "print_header_html", "print_footer_text",
+    }
+    for field in text_fields & set(payload):
+        if not isinstance(payload[field], str) or len(payload[field]) > 500:
+            raise HTTPException(400, f"Campo inválido: {field}")
+    for field in ("background_color", "panel_color"):
+        if field in payload and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
+            raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+    if "theme" in payload:
+        theme = payload["theme"]
+        if not isinstance(theme, dict) or any(
+            not isinstance(value, (str, bool)) or (isinstance(value, str) and len(value) > 100)
+            for value in theme.values()
+        ):
+            raise HTTPException(400, "Tema inválido")
+    if "dashboard_preferences" in payload and not isinstance(payload["dashboard_preferences"], dict):
+        raise HTTPException(400, "Preferências do dashboard inválidas")
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):
             raise HTTPException(400, "Valores médios de combustível inválidos")
+        if any(isinstance(price, bool) for price in prices.values()):
+            raise HTTPException(400, "Informe um preço válido para cada combustível")
         try:
             normalized_prices = {fuel: float(price) for fuel, price in prices.items()}
         except (TypeError, ValueError):
             raise HTTPException(400, "Informe um preço válido para cada combustível")
-        if any(not math.isfinite(price) or price < 0 for price in normalized_prices.values()):
-            raise HTTPException(400, "Os preços dos combustíveis devem ser números não negativos")
-        payload["fuel_prices"] = normalized_prices
+        if any(
+            not math.isfinite(price) or price < 0 or price > 100
+            for price in normalized_prices.values()
+        ):
+            raise HTTPException(400, "Os preços dos combustíveis devem ficar entre R$ 0 e R$ 100")
+        # Parcial mescla com os preços atuais em vez de apagar os demais.
+        current = await db.settings.find_one({"id": "singleton"}, {"_id": 0, "fuel_prices": 1})
+        payload["fuel_prices"] = {
+            **DEFAULT_FUEL_PRICES,
+            **((current or {}).get("fuel_prices") or {}),
+            **normalized_prices,
+        }
     changed_fields = sorted(payload.keys())
     payload["id"] = "singleton"
     await db.settings.update_one({"id": "singleton"}, {"$set": payload}, upsert=True)
@@ -4474,6 +4535,16 @@ async def reset_data(payload: DataResetInput, request: Request, user: dict = Dep
     elif "orders" in selected:
         deleted["trips_for_orders"] = counts["order_trips"]
 
+    if selected & {"orders", "expenses"}:
+        # Ciclo de pagamento referencia despesas/comissões apagadas;
+        # sem apagar, ele bloqueia o próximo fechamento com total fantasma.
+        deleted["payment_cycles"] = await _delete_count("payment_cycles")
+        for collection in ("expenses", "commissions"):
+            await db[collection].update_many(
+                {"payment_cycle_id": {"$exists": True}},
+                {"$unset": {"payment_cycle_id": "", "payment_cycle_status": ""}},
+            )
+
     await audit_log(
         "settings.data_reset",
         user,
@@ -4732,8 +4803,21 @@ def _read_backup_archive(backup_file) -> dict:
                 ):
                     raise ValueError("Dados de coleção inválidos")
                 collections[name] = documents
-            if not collections["settings"]:
+            if not any(
+                isinstance(doc, dict) and doc.get("id") == "singleton"
+                for doc in collections["settings"]
+            ):
                 raise ValueError("Configurações ausentes")
+            users = collections["users"]
+            if not users or not any(
+                isinstance(doc, dict)
+                and doc.get("role") == "admin"
+                and doc.get("id")
+                and doc.get("email")
+                and doc.get("password_hash")
+                for doc in users
+            ):
+                raise ValueError("Backup sem usuário administrador válido")
             return collections
     except (
         zipfile.BadZipFile,
@@ -4784,6 +4868,10 @@ async def restore_day_backup(
                     await db[name].insert_many(documents)
         except Exception:
             logger.exception("Falha ao reverter restauração parcial do backup")
+            raise HTTPException(
+                status_code=500,
+                detail="Falha ao restaurar os dados e a reversão automática também falhou. Restaure a cópia preventiva salva antes da restauração.",
+            ) from error
         raise HTTPException(
             status_code=500,
             detail="Falha ao restaurar os dados. Os dados anteriores foram revertidos automaticamente; tente novamente.",

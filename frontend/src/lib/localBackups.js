@@ -119,13 +119,8 @@ export const saveBackupBlob = async (blob, filename) => {
       };
     }
 
-    try {
-      await handle.getFileHandle(filename);
-      return { destination: "folder", alreadyExists: true, folderName: handle.name, filename };
-    } catch (error) {
-      if (error.name !== "NotFoundError") throw error;
-    }
-
+    // Sobrescreve a cópia do mesmo dia: o backup mais novo é o que vale
+    // (ex.: salvar de manhã e o fechamento das 19h gerar outra cópia).
     const fileHandle = await handle.getFileHandle(filename, { create: true });
     const writable = await fileHandle.createWritable();
     await writable.write(blob);
@@ -147,9 +142,6 @@ export const downloadCurrentBackup = async (api, day) => {
 };
 
 export const formatBackupDestination = (result) => {
-  if (result.alreadyExists) {
-    return `O arquivo "${result.filename}" já existe em "${result.folderName}" e não foi sobrescrito.`;
-  }
   if (result.destination === "folder") {
     return `Backup salvo na pasta "${result.folderName}".`;
   }

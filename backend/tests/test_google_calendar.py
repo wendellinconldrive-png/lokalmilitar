@@ -197,12 +197,52 @@ def test_calendar_sync_skips_events_with_unchanged_payload():
         "expires_at": float("inf"),
     }
 
-    with patch.object(google_calendar, "_google_request") as request:
+    def existing(method, path, token, **kwargs):
+        assert method == "GET"
+        return type(
+            "Response", (), {"status_code": 200, "json": lambda self: {"status": "confirmed"}}
+        )()
+
+    with patch.object(google_calendar, "_google_request", side_effect=existing) as request:
         _, mappings = google_calendar.sync_calendar(
             token,
             {"dashboard_event:1": event},
             {"dashboard_event:1": {"event_id": "google-1", "event_hash": event_hash}},
         )
 
-    request.assert_not_called()
+    # Só confere a existência; não reenvia o evento inalterado.
+    assert request.call_count == 1
     assert mappings["dashboard_event:1"]["event_id"] == "google-1"
+
+
+def test_calendar_sync_recreates_event_deleted_in_google():
+    event = {"id": "local-1", "summary": "Same event"}
+    event_hash = hashlib.sha256(
+        json.dumps(event, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    token = {
+        "access_token": "token",
+        "refresh_token": "refresh",
+        "expires_at": float("inf"),
+    }
+    calls = []
+
+    def request(method, path, token, **kwargs):
+        calls.append((method, path))
+        status = 404 if method in ("GET", "PUT") else 200
+        return type(
+            "Response",
+            (),
+            {"status_code": status, "json": lambda self: {"id": "local-1", "status": "confirmed"}},
+        )()
+
+    with patch.object(google_calendar, "_google_request", side_effect=request):
+        _, mappings = google_calendar.sync_calendar(
+            token,
+            {"dashboard_event:1": event},
+            {"dashboard_event:1": {"event_id": "google-1", "event_hash": event_hash}},
+        )
+
+    assert calls[0][0] == "GET"
+    assert ("POST", "/calendars/primary/events") in calls
+    assert mappings["dashboard_event:1"]["event_id"] == "local-1"
