@@ -179,3 +179,74 @@ def test_password_change_token_version_revokes_old_session(monkeypatch):
     with pytest.raises(HTTPException) as error:
         asyncio.run(get_current_user(request, credentials))
     assert error.value.status_code == 401
+
+
+def test_update_user_without_changes_keeps_sessions(monkeypatch):
+    # A tela de Configurações sempre envia e-mail e perfil ao salvar;
+    # salvar sem mudar nada não pode derrubar a sessão do usuário.
+    class UsersCollection(FakeCollection):
+        async def find_one(self, query, projection=None):
+            # A consulta de e-mail duplicado exclui o próprio usuário.
+            if isinstance(query.get("id"), dict) and query["id"].get("$ne") == "user-1":
+                return None
+            return await super().find_one(query, projection)
+
+    users = UsersCollection(
+        {
+            "id": "user-1",
+            "email": "user@example.com",
+            "name": "User",
+            "role": "vendedor",
+            "vendor_id": None,
+            "token_version": 3,
+        }
+    )
+    audit = FakeCollection()
+    monkeypatch.setattr(
+        server, "db", SimpleNamespace(users=users, vendors=FakeCollection(), audit_logs=audit)
+    )
+    admin = {"id": "admin-1", "email": "admin@example.com", "role": "admin"}
+    request = fake_request(method="PUT", path="/api/auth/users/user-1")
+
+    asyncio.run(
+        server.update_user(
+            "user-1",
+            {"email": "user@example.com", "role": "vendedor", "vendor_id": None},
+            request,
+            admin,
+        )
+    )
+    assert "$inc" not in users.updated[-1][1]
+
+    asyncio.run(
+        server.update_user(
+            "user-1",
+            {"email": "user@example.com", "role": "visualizador", "vendor_id": None},
+            request,
+            admin,
+        )
+    )
+    assert users.updated[-1][1]["$inc"] == {"token_version": 1}
+
+
+def test_settings_rejects_invalid_types(monkeypatch):
+    settings = FakeCollection({"id": "singleton"})
+    audit = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(settings=settings, audit_logs=audit))
+    admin = {"id": "admin-1", "email": "admin@example.com", "role": "admin"}
+    request = fake_request(method="PUT", path="/api/settings")
+
+    for payload in (
+        {"theme": "texto"},
+        {"background_color": "vermelho"},
+        {"store_full_name": {"nome": "x"}},
+        {"dashboard_preferences": [1, 2]},
+    ):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(update_settings(payload, request, admin))
+        assert error.value.status_code == 400
+
+    result = asyncio.run(
+        update_settings({"background_color": "#F5F0E6", "theme": {"font_head": "Oswald"}}, request, admin)
+    )
+    assert result["background_color"] == "#F5F0E6"

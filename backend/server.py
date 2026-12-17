@@ -1365,7 +1365,7 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
     upd = {k: v for k, v in payload.items() if k in ("name", "role", "email", "vendor_id")}
     if "role" in upd and upd["role"] not in ("admin", "vendedor", "visualizador"):
         raise HTTPException(400, "Perfil inválido")
-    target_user = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1})
+    target_user = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1, "email": 1})
     if not target_user:
         raise HTTPException(404, "Usuário não encontrado")
     target_role = upd.get("role", target_user.get("role"))
@@ -1377,7 +1377,9 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
         if await db.users.find_one({"vendor_id": upd["vendor_id"], "role": "vendedor", "id": {"$ne": uid}}):
             raise HTTPException(400, "Este vendedor já está vinculado a outro usuário")
     if "email" in upd:
-        upd["email"] = str(upd["email"]).lower()
+        upd["email"] = str(upd["email"]).strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", upd["email"]):
+            raise HTTPException(400, "Informe um e-mail válido")
         duplicate = await db.users.find_one({"email": upd["email"], "id": {"$ne": uid}})
         if duplicate:
             raise HTTPException(400, "E-mail já cadastrado")
@@ -1390,7 +1392,13 @@ async def update_user(uid: str, payload: dict, request: Request, user: dict = De
         upd["pending"] = upd["role"] == "visualizador"
         if upd["role"] != "vendedor":
             upd["vendor_id"] = None
-    revoke_sessions = bool(payload.get("password")) or "role" in upd or "email" in upd
+    # Só derruba as sessões do usuário se algo sensível mudou de verdade;
+    # a tela sempre envia e-mail/perfil, mesmo sem alteração.
+    revoke_sessions = (
+        bool(payload.get("password"))
+        or upd.get("role", target_user.get("role")) != target_user.get("role")
+        or upd.get("email", target_user.get("email")) != target_user.get("email")
+    )
     if payload.get("password"):
         validate_new_password(payload["password"])
         upd["password_hash"] = hash_pw(payload["password"])
@@ -3948,6 +3956,25 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
         unauthorized = set(payload) - appearance_fields
         if unauthorized:
             raise HTTPException(403, "Somente administradores podem alterar os dados da loja")
+    text_fields = {
+        "store_name", "store_subtitle", "store_full_name", "cnpj", "phone",
+        "instagram", "address", "pix_key", "print_header_html", "print_footer_text",
+    }
+    for field in text_fields & set(payload):
+        if not isinstance(payload[field], str) or len(payload[field]) > 500:
+            raise HTTPException(400, f"Campo inválido: {field}")
+    for field in ("background_color", "panel_color"):
+        if field in payload and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
+            raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+    if "theme" in payload:
+        theme = payload["theme"]
+        if not isinstance(theme, dict) or any(
+            not isinstance(value, (str, bool)) or (isinstance(value, str) and len(value) > 100)
+            for value in theme.values()
+        ):
+            raise HTTPException(400, "Tema inválido")
+    if "dashboard_preferences" in payload and not isinstance(payload["dashboard_preferences"], dict):
+        raise HTTPException(400, "Preferências do dashboard inválidas")
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):

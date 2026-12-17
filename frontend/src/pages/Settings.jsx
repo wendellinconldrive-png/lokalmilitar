@@ -3,8 +3,14 @@ import { api } from "@/lib/api";
 import { enablePushNotifications as enableBrowserPushNotifications } from "@/lib/pushNotifications";
 import { useAuth, DEFAULT_THEME } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw, FolderOpen } from "lucide-react";
+import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw, FolderOpen, Palette, Building2, Users, DatabaseBackup } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import useIsMobile from "@/hooks/useIsMobile";
+import {
+  defaultSettingsCategory,
+  resolveSettingsCategory,
+  visibleSettingsCategories,
+} from "@/pages/settingsSections";
 import {
   chooseBackupDirectory,
   clearBackupDirectory,
@@ -62,6 +68,13 @@ const THEME_COLORS = [
   ["sidebar_text", "Texto do menu lateral"],
 ];
 const dashboardItemId = (category) => `category:${category}`;
+const CATEGORY_ICONS = {
+  aparencia: Palette,
+  empresa: Building2,
+  usuarios: Users,
+  avisos: Bell,
+  backup: DatabaseBackup,
+};
 const dashboardItemLabel = (id, categories) => {
   if (id.startsWith("category:")) return `Estoque: ${id.slice("category:".length)}`;
   if (id === "chart") return "Gráfico de vendas";
@@ -208,7 +221,7 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
         <h3 className="font-head text-xs mb-2">Cartões e ordem</h3>
         <div className="grid md:grid-cols-2 gap-x-4">
           {order.map((id, index) => (
-            <div key={id} className="flex items-center gap-2 border-b py-2">
+            <div key={id} className="flex flex-wrap items-center gap-2 border-b py-2">
               <input
                 type="checkbox"
                 checked={preferences.visibility[id] !== false}
@@ -338,6 +351,15 @@ export default function Settings() {
   const [googleCalendar, setGoogleCalendar] = useState(null);
   const [pushStatus, setPushStatus] = useState(null);
   const isAdmin = user?.role === "admin";
+  const isMobile = useIsMobile();
+  const [selectedCategory, setSelectedCategory] = useState(() => (
+    // Retorno da conexão com Google Agenda cai direto na categoria Avisos.
+    new URLSearchParams(window.location.search).has("google_calendar")
+      ? "avisos"
+      : defaultSettingsCategory(user?.role === "admin")
+  ));
+  const category = resolveSettingsCategory(selectedCategory, isAdmin);
+  const setCategory = (id) => setSelectedCategory(resolveSettingsCategory(id, isAdmin));
 
   const loadUsers = () => api.get("/auth/users").then((r) => {
     setUsers(r.data);
@@ -678,8 +700,14 @@ export default function Settings() {
     }
   });
   const saveStore = () => withSubmitLock("save-store", async () => {
-    await api.put("/settings", s);
-    toast.success("Dados salvos");
+    try {
+      const payload = Object.fromEntries(STORE_FIELDS.map(([key]) => [key, s[key] || ""]));
+      const { data } = await api.put("/settings", payload);
+      setS((current) => ({ ...current, ...data }));
+      toast.success("Dados da empresa salvos");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível salvar os dados da empresa");
+    }
   });
   const saveFuelPrices = () => withSubmitLock("save-fuel-prices", async () => {
     const prices = Object.fromEntries(FUEL_TYPES.map((fuel) => [fuel, Number(s.fuel_prices?.[fuel] || 0)]));
@@ -721,17 +749,345 @@ export default function Settings() {
     }
   });
   const addUser = () => withSubmitLock("add-user", async () => {
+    if (!nu.name.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nu.email.trim())) {
+      toast.error("Informe nome e um e-mail válido para o novo usuário");
+      return;
+    }
+    if (nu.password.length < 12) {
+      toast.error("A senha do novo usuário precisa de no mínimo 12 caracteres");
+      return;
+    }
     try { await api.post("/auth/users", nu); toast.success("Usuário criado"); setNu({ name: "", email: "", password: "", role: "visualizador", vendor_id: "" }); loadUsers(); }
     catch (e) { toast.error(typeof e.response?.data?.detail === "string" ? e.response.data.detail : "Erro ao criar usuário"); }
   });
-  const delUser = async (id) => { if (!window.confirm("Excluir usuário?")) return; await api.delete(`/auth/users/${id}`); loadUsers(); };
+  const delUser = async (target) => {
+    if (!window.confirm(`Excluir o usuário ${target.name} (${target.email})? Ele perde o acesso imediatamente.`)) return;
+    try {
+      const { data } = await api.delete(`/auth/users/${target.id}`);
+      if (!data.deleted) { toast.error("Usuário não encontrado; a lista foi atualizada."); }
+      else toast.success("Usuário excluído");
+      loadUsers();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Não foi possível excluir o usuário");
+    }
+  };
 
   if (!s) return <div className="font-mono">Carregando...</div>;
 
   return (
-    <div className="space-y-5" data-testid="settings-page">
-      <div className="lm-page-head"><h1>Configurações</h1><p>Aparência, dados da empresa e usuários</p></div>
-
+    <div data-testid="settings-page">
+      <div className="lm-page-head"><h1>Configurações</h1><p>Ajustes do sistema, organizados por categoria</p></div>
+      <div className="lm-settings-layout">
+        <nav className="lm-settings-nav" aria-label="Categorias de configurações" data-testid="settings-nav">
+          {visibleSettingsCategories(isAdmin).map((item) => {
+            const Icon = CATEGORY_ICONS[item.id];
+            const active = category === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={active ? "on" : ""}
+                aria-pressed={active}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setCategory(item.id)}
+                data-testid={`settings-nav-${item.id}`}
+              >
+                <Icon size={17} aria-hidden="true" />
+                <span className="lm-settings-nav-text">
+                  <span>{item.label}</span>
+                  <span className="lm-settings-nav-desc">{item.description}</span>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="lm-settings-content">
+          {category === "aparencia" && (<>
+      <section className="lokal-panel p-4">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <h2 className="lokal-stencil text-sm">Cor de fundo do sistema</h2>
+          <label className="flex items-center gap-2 text-xs font-mono">
+            Personalizada
+            <input type="color" value={bg} onChange={(e) => applyBg(e.target.value)} onBlur={(e) => pickColor(e.target.value)} aria-label="Cor personalizada do fundo" />
+          </label>
+        </div>
+        <Swatches colors={COLORS} current={bg} onPick={pickColor} prefix="bg-color" />
+      </section>
+      <section className="lokal-panel p-4">
+        <div className="flex items-center justify-between gap-3 mb-1">
+          <h2 className="lokal-stencil text-sm">Cor das janelas e balões</h2>
+          <label className="flex items-center gap-2 text-xs font-mono">
+            Personalizada
+            <input type="color" value={panel} onChange={(e) => applyPanel(e.target.value)} onBlur={(e) => pickPanel(e.target.value)} aria-label="Cor personalizada das janelas e balões" />
+          </label>
+        </div>
+        <p className="text-xs text-neutral-500 mb-3">Aplica-se a cartões, formulários laterais, janelas, balões e painéis.</p>
+        <Swatches colors={PANEL_COLORS} current={panel} onPick={pickPanel} prefix="panel-color" />
+      </section>
+      <ThemeSection
+        theme={theme}
+        applyTheme={applyTheme}
+        onSave={saveTheme}
+        onReset={resetAppearance}
+        saving={isPending("save-theme")}
+        resetting={isPending("reset-appearance")}
+      />
+      <DashboardSection
+        categories={categories}
+        initialPreferences={dashboardPreferences}
+        onChange={applyDashboardPreferences}
+        onSave={saveDashboard}
+        saving={isPending("save-dashboard")}
+      />
+          </>)}
+          {category === "empresa" && (<>
+      {isAdmin && <section className="lokal-panel p-4">
+        <h2 className="lokal-stencil text-sm mb-3">Dados da empresa (impressão)</h2>
+        <div className="grid md:grid-cols-2 gap-3">
+          {STORE_FIELDS.map(([k, l]) => (
+            <label key={k}><div className="text-[11px] font-mono text-neutral-500 mb-1">{l}</div>
+              <input className="lm-input" value={s[k] || ""} onChange={(e) => setS({ ...s, [k]: e.target.value })} data-testid={`set-${k}`} />
+            </label>
+          ))}
+        </div>
+        <button className="lokal-btn-primary mt-3" onClick={saveStore} disabled={isPending("save-store")} data-testid="save-settings">
+          {isPending("save-store") ? "SALVANDO..." : "SALVAR"}
+        </button>
+      </section>}
+      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="order-number-settings">
+        <div>
+          <h2 className="lokal-stencil text-sm mb-1">Numeração dos pedidos</h2>
+          <p className="text-xs text-neutral-500">Ajuste o número atual da sequência. O próximo pedido receberá o número informado mais 1. Não é possível usar um número menor que a sequência atual.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="text-xs font-mono">
+            Número atual
+            <input
+              className="lm-input mt-1"
+              type="number"
+              min={currentOrderNumber || 0}
+              step="1"
+              value={currentOrderNumber}
+              onChange={(event) => setCurrentOrderNumber(event.target.value)}
+              aria-label="Número atual dos pedidos"
+              data-testid="current-order-number"
+            />
+          </label>
+          <button
+            className="lokal-btn-primary"
+            onClick={saveCurrentOrderNumber}
+            disabled={currentOrderNumber === "" || isPending("order-number")}
+            data-testid="save-order-number"
+          >
+            SALVAR NUMERAÇÃO
+          </button>
+        </div>
+      </section>}
+      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="fuel-price-settings">
+        <div>
+          <h2 className="lokal-stencil text-sm mb-1">Valor médio dos combustíveis</h2>
+          <p className="text-xs text-neutral-500">Os valores serão sugeridos automaticamente nas viagens conforme o combustível selecionado.</p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3">
+          {FUEL_TYPES.map((fuel) => (
+            <label key={fuel} className="text-sm">
+              {fuel} (R$/{fuel === "GNV" ? "m³" : "litro"})
+              <input
+                className="lm-input mt-1"
+                type="number"
+                min="0"
+                step="0.01"
+                value={s.fuel_prices?.[fuel] ?? DEFAULT_FUEL_PRICES[fuel]}
+                onChange={(event) => setS({
+                  ...s,
+                  fuel_prices: { ...DEFAULT_FUEL_PRICES, ...s.fuel_prices, [fuel]: event.target.value },
+                })}
+                data-testid={`fuel-price-${fuel}`}
+              />
+            </label>
+          ))}
+        </div>
+        <button className="lokal-btn-primary" onClick={saveFuelPrices} disabled={isPending("save-fuel-prices")} data-testid="save-fuel-prices">
+          {isPending("save-fuel-prices") ? "SALVANDO..." : "SALVAR VALORES"}
+        </button>
+      </section>}
+          </>)}
+          {category === "usuarios" && (<>
+      {isAdmin && <section className="lokal-panel p-4">
+        <h2 className="lokal-stencil text-sm mb-1">Usuários e vendedores</h2>
+        <p className="text-xs text-neutral-500 mb-3">Salvar sem mudar e-mail, perfil ou senha não derruba a sessão do usuário. Mudar qualquer um dos três exige novo login.</p>
+        {isMobile ? (
+          <div className="lm-cards mb-3" data-testid="users-cards">
+            {users.map((u) => (
+              <article key={u.id} className="lm-record-card">
+                <div className="lm-record-head">
+                  <span className="lm-record-title">{u.name}</span>
+                  {u.pending && <span className="lm-record-badge warn">Aguardando privilégios</span>}
+                </div>
+                <div className="grid gap-2 mt-2">
+                  <label><span className="text-[11px] font-head text-neutral-600">Login / e-mail</span>
+                    <input className="lm-input mt-1" type="email" value={userEdits[u.id]?.email || ""}
+                      onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], email: e.target.value } })} aria-label={`Login de ${u.name}`} /></label>
+                  <label><span className="text-[11px] font-head text-neutral-600">Perfil</span>
+                    <select className="lm-input mt-1" value={userEdits[u.id]?.role || u.role}
+                      onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], role: e.target.value } })} aria-label={`Privilégios de ${u.name}`}>
+                      <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Administrador</option>
+                    </select></label>
+                  <label><span className="text-[11px] font-head text-neutral-600">Vendedor vinculado</span>
+                    <select className="lm-input mt-1" value={userEdits[u.id]?.vendor_id || ""}
+                      disabled={(userEdits[u.id]?.role || u.role) !== "vendedor"}
+                      onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], vendor_id: e.target.value } })}
+                      aria-label={`Vendedor vinculado a ${u.name}`} data-testid={`user-vendor-${u.id}`}>
+                      <option value="">— Nenhum —</option>
+                      {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+                    </select></label>
+                  <label><span className="text-[11px] font-head text-neutral-600">Nova senha (opcional)</span>
+                    <input className="lm-input mt-1" type="password" placeholder="Mínimo 12 caracteres"
+                      value={userEdits[u.id]?.password || ""} onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], password: e.target.value } })} aria-label={`Nova senha de ${u.name}`} /></label>
+                </div>
+                <div className="lm-record-foot">
+                  <button className="lm-btn lm-btn-olive" onClick={() => updateUser(u.id)} disabled={isPending(`update-user:${u.id}`)} data-testid={`save-user-${u.id}`}>
+                    {isPending(`update-user:${u.id}`) ? "Salvando..." : "Salvar"}
+                  </button>
+                  {u.id !== user.id && (
+                    <button className="lm-card-act danger" onClick={() => delUser(u)} aria-label={`Excluir ${u.name}`} data-testid={`del-user-${u.email}`}><Trash2 size={16} /></button>
+                  )}
+                </div>
+              </article>
+            ))}
+            {!users.length && <div className="lm-cards-empty">Nenhum usuário cadastrado.</div>}
+          </div>
+        ) : (
+        <div className="overflow-x-auto">
+        <table className="w-full text-sm table-mono mb-3">
+          <thead className="bg-neutral-100 text-[11px]"><tr><th className="p-2 text-left">NOME</th><th className="text-left">LOGIN / E-MAIL</th><th className="text-left">PERFIL</th>{isAdmin && <><th className="text-left">VENDEDOR VINCULADO</th><th className="text-left">NOVA SENHA</th></>}<th></th></tr></thead>
+          <tbody>{users.map((u) => (
+            <tr key={u.id} className="border-t">
+              <td className="p-2">{u.name}{u.pending && <span className="block text-[10px] text-amber-700">Aguardando privilégios</span>}</td>
+              <td>{isAdmin ? <input className="border px-2 py-1 text-sm min-w-48" type="email" value={userEdits[u.id]?.email || ""}
+                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], email: e.target.value } })} aria-label={`Login de ${u.name}`} /> : u.email}</td>
+              <td>{isAdmin ? <select className="border px-2 py-1 text-sm" value={userEdits[u.id]?.role || u.role}
+                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], role: e.target.value } })} aria-label={`Privilégios de ${u.name}`}>
+                <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Administrador</option>
+              </select> : u.role}</td>
+              {isAdmin && <td><select
+                className="border px-2 py-1 text-sm min-w-40"
+                value={userEdits[u.id]?.vendor_id || ""}
+                disabled={(userEdits[u.id]?.role || u.role) !== "vendedor"}
+                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], vendor_id: e.target.value } })}
+                aria-label={`Vendedor vinculado a ${u.name}`}
+                data-testid={`user-vendor-${u.id}`}
+              >
+                <option value="">— Nenhum —</option>
+                {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+              </select></td>}
+              {isAdmin && <td><input className="border px-2 py-1 text-sm min-w-40" type="password" placeholder="Opcional · mínimo 12"
+                value={userEdits[u.id]?.password || ""} onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], password: e.target.value } })} aria-label={`Nova senha de ${u.name}`} /></td>}
+              <td className="whitespace-nowrap">{isAdmin && <>
+                <button className="text-green-800 p-1" onClick={() => updateUser(u.id)} disabled={isPending(`update-user:${u.id}`)} title="Salvar login e privilégios" data-testid={`save-user-${u.id}`}>
+                  {isPending(`update-user:${u.id}`) ? "Salvando..." : "Salvar"}
+                </button>
+                {u.id !== user.id && <button className="text-red-700 p-1" onClick={() => delUser(u)} data-testid={`del-user-${u.email}`}><Trash2 size={13} /></button>}
+              </>}</td></tr>
+          ))}</tbody>
+        </table>
+        </div>
+        )}
+        {isAdmin ? (
+          <div className="grid md:grid-cols-6 gap-2">
+            <input className="lm-input" placeholder="Nome" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} data-testid="nu-name" />
+            <input className="lm-input" placeholder="E-mail" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} data-testid="nu-email" />
+            <input className="lm-input" type="password" placeholder="Senha · mínimo 12" minLength={12} value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} data-testid="nu-password" />
+            <select className="lm-input" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })} data-testid="nu-role">
+              <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Admin</option>
+            </select>
+            {nu.role === "vendedor" && <select className="lm-input" value={nu.vendor_id} onChange={(e) => setNu({ ...nu, vendor_id: e.target.value })} aria-label="Vendedor vinculado ao novo usuário" data-testid="nu-vendor">
+              <option value="">— Vincular vendedor —</option>
+              {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+            </select>}
+            <button className="lokal-btn-primary" onClick={addUser} disabled={isPending("add-user")} data-testid="nu-save">
+              {isPending("add-user") ? "ADICIONANDO..." : "ADICIONAR"}
+            </button>
+          </div>
+        ) : <div className="text-xs font-mono text-neutral-500">Apenas administradores podem gerenciar usuários.</div>}
+      </section>}
+      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="registration-invitations">
+        <div>
+          <h2 className="lokal-stencil text-sm mb-1">Convites para cadastro</h2>
+          <p className="text-xs text-neutral-500">Cada convite pode ser usado uma única vez. A nova conta começa somente com acesso de visualização.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs font-mono">Validade</label>
+          <select className="lm-input" value={inviteDays} onChange={(e) => setInviteDays(Number(e.target.value))} data-testid="invite-expiration">
+            {[1, 3, 7, 14, 30].map((days) => <option key={days} value={days}>{days} {days === 1 ? "dia" : "dias"}</option>)}
+          </select>
+          <button className="lokal-btn-primary" onClick={createInvite} disabled={isPending("create-invite")} data-testid="create-invite">
+            {isPending("create-invite") ? "GERANDO..." : "GERAR CONVITE"}
+          </button>
+        </div>
+        {createdInviteLink && <div className="flex flex-col sm:flex-row gap-2">
+          <input className="lm-input flex-1 min-w-0" value={createdInviteLink} readOnly onFocus={(e) => e.target.select()} aria-label="Link do convite" data-testid="invite-link" />
+          <button className="lokal-btn-primary" onClick={copyInviteLink} data-testid="copy-invite">COPIAR LINK</button>
+        </div>}
+        {isMobile ? (
+          <div className="lm-cards" data-testid="invites-cards">
+            {invitations.map((invite) => {
+              const expired = new Date(invite.expires_at) <= new Date();
+              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : invite.claimed_at ? "Cadastro em andamento" : "Ativo";
+              const badge = status === "Ativo" ? "ok" : status === "Cadastro em andamento" ? "warn" : "late";
+              return (
+                <article key={invite.id} className="lm-record-card">
+                  <div className="lm-record-head">
+                    <span className="lm-record-title">Convite</span>
+                    <span className={`lm-record-badge ${badge}`}>{status}</span>
+                  </div>
+                  <dl className="lm-record-fields">
+                    <div className="lm-record-field"><dt>Criado</dt><dd>{new Date(invite.created_at).toLocaleString("pt-BR")}</dd></div>
+                    <div className="lm-record-field"><dt>Validade</dt><dd>{new Date(invite.expires_at).toLocaleString("pt-BR")}</dd></div>
+                  </dl>
+                  {!invite.used_at && !invite.revoked_at && !expired && (
+                    <div className="lm-record-foot">
+                      <span />
+                      <button className="lm-btn lm-btn-outline text-red-700" onClick={() => revokeInvite(invite.id)} data-testid={`revoke-invite-${invite.id}`}>Revogar</button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+            {!invitations.length && <div className="lm-cards-empty">Nenhum convite gerado.</div>}
+          </div>
+        ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm table-mono">
+            <thead className="bg-neutral-100 text-[11px]"><tr><th className="p-2 text-left">CRIADO</th><th className="text-left">VALIDADE</th><th className="text-left">STATUS</th><th></th></tr></thead>
+            <tbody>{invitations.map((invite) => {
+              const expired = new Date(invite.expires_at) <= new Date();
+              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : invite.claimed_at ? "Cadastro em andamento" : "Ativo";
+              return <tr key={invite.id} className="border-t">
+                <td className="p-2">{new Date(invite.created_at).toLocaleString("pt-BR")}</td>
+                <td>{new Date(invite.expires_at).toLocaleString("pt-BR")}</td>
+                <td>{status}</td>
+                <td className="text-right">{!invite.used_at && !invite.revoked_at && !expired && <button className="text-red-700 p-1" onClick={() => revokeInvite(invite.id)} data-testid={`revoke-invite-${invite.id}`}>Revogar</button>}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+        )}
+      </section>}
+      <section className="lokal-panel p-4">
+        <h2 className="lokal-stencil text-sm mb-3">Alterar minha senha</h2>
+        <div className="grid md:grid-cols-3 gap-2">
+          <input className="lm-input" type="password" placeholder="Senha atual" value={passwordChange.current_password}
+            onChange={(e) => setPasswordChange({ ...passwordChange, current_password: e.target.value })} data-testid="current-password" />
+          <input className="lm-input" type="password" placeholder="Nova senha · mínimo 12 caracteres" minLength={12} value={passwordChange.new_password}
+            onChange={(e) => setPasswordChange({ ...passwordChange, new_password: e.target.value })} data-testid="new-password" />
+          <button className="lokal-btn-primary" onClick={changeOwnPassword} disabled={!passwordChange.current_password || passwordChange.new_password.length < 12 || isPending("change-password")} data-testid="change-password">
+            {isPending("change-password") ? "ALTERANDO..." : "ALTERAR SENHA"}
+          </button>
+        </div>
+      </section>
+          </>)}
+          {category === "avisos" && (<>
       <section className="lokal-panel p-4 space-y-3" data-testid="browser-notification-settings">
         <div>
           <h2 className="lokal-stencil text-sm mb-1">Notificações neste navegador</h2>
@@ -755,7 +1111,6 @@ export default function Settings() {
           {pushStatus && !pushStatus.configured && <span className="self-center text-xs text-amber-700">A configuração do servidor ainda está pendente.</span>}
         </div>
       </section>
-
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="google-calendar-settings">
         <div>
           <h2 className="lokal-stencil text-sm mb-1">Integração com Google Agenda</h2>
@@ -795,153 +1150,8 @@ export default function Settings() {
           </>
         )}
       </section>}
-
-      <section className="lokal-panel p-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <h2 className="lokal-stencil text-sm">Cor de fundo do sistema</h2>
-          <label className="flex items-center gap-2 text-xs font-mono">
-            Personalizada
-            <input type="color" value={bg} onChange={(e) => pickColor(e.target.value)} aria-label="Cor personalizada do fundo" />
-          </label>
-        </div>
-        <Swatches colors={COLORS} current={bg} onPick={pickColor} prefix="bg-color" />
-      </section>
-
-      <section className="lokal-panel p-4">
-        <div className="flex items-center justify-between gap-3 mb-1">
-          <h2 className="lokal-stencil text-sm">Cor das janelas e balões</h2>
-          <label className="flex items-center gap-2 text-xs font-mono">
-            Personalizada
-            <input type="color" value={panel} onChange={(e) => pickPanel(e.target.value)} aria-label="Cor personalizada das janelas e balões" />
-          </label>
-        </div>
-        <p className="text-xs text-neutral-500 mb-3">Aplica-se a cartões, formulários laterais, janelas, balões e painéis.</p>
-        <Swatches colors={PANEL_COLORS} current={panel} onPick={pickPanel} prefix="panel-color" />
-      </section>
-
-      <ThemeSection
-        theme={theme}
-        applyTheme={applyTheme}
-        onSave={saveTheme}
-        onReset={resetAppearance}
-        saving={isPending("save-theme")}
-        resetting={isPending("reset-appearance")}
-      />
-
-      <DashboardSection
-        categories={categories}
-        initialPreferences={dashboardPreferences}
-        onChange={applyDashboardPreferences}
-        onSave={saveDashboard}
-        saving={isPending("save-dashboard")}
-      />
-
-      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="fuel-price-settings">
-        <div>
-          <h2 className="lokal-stencil text-sm mb-1">Valor médio dos combustíveis</h2>
-          <p className="text-xs text-neutral-500">Os valores serão sugeridos automaticamente nas viagens conforme o combustível selecionado.</p>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-3">
-          {FUEL_TYPES.map((fuel) => (
-            <label key={fuel} className="text-sm">
-              {fuel} (R$/{fuel === "GNV" ? "m³" : "litro"})
-              <input
-                className="lm-input mt-1"
-                type="number"
-                min="0"
-                step="0.01"
-                value={s.fuel_prices?.[fuel] ?? DEFAULT_FUEL_PRICES[fuel]}
-                onChange={(event) => setS({
-                  ...s,
-                  fuel_prices: { ...DEFAULT_FUEL_PRICES, ...s.fuel_prices, [fuel]: event.target.value },
-                })}
-                data-testid={`fuel-price-${fuel}`}
-              />
-            </label>
-          ))}
-        </div>
-        <button className="lokal-btn-primary" onClick={saveFuelPrices} disabled={isPending("save-fuel-prices")} data-testid="save-fuel-prices">
-          {isPending("save-fuel-prices") ? "SALVANDO..." : "SALVAR VALORES"}
-        </button>
-      </section>}
-
-      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="order-number-settings">
-        <div>
-          <h2 className="lokal-stencil text-sm mb-1">Numeração dos pedidos</h2>
-          <p className="text-xs text-neutral-500">Ajuste o número atual da sequência. O próximo pedido receberá o número informado mais 1. Não é possível usar um número menor que a sequência atual.</p>
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="text-xs font-mono">
-            Número atual
-            <input
-              className="block border px-2 py-1.5 text-sm mt-1"
-              type="number"
-              min={currentOrderNumber || 0}
-              step="1"
-              value={currentOrderNumber}
-              onChange={(event) => setCurrentOrderNumber(event.target.value)}
-              aria-label="Número atual dos pedidos"
-              data-testid="current-order-number"
-            />
-          </label>
-          <button
-            className="lokal-btn-primary"
-            onClick={saveCurrentOrderNumber}
-            disabled={currentOrderNumber === "" || isPending("order-number")}
-            data-testid="save-order-number"
-          >
-            SALVAR NUMERAÇÃO
-          </button>
-        </div>
-      </section>}
-
-      {isAdmin && <section className="lokal-panel p-4 space-y-3 border border-red-300" data-testid="data-reset-settings">
-        <div>
-          <h2 className="lokal-stencil text-sm mb-1 text-red-900">Limpeza de dados do sistema</h2>
-          <p className="text-xs text-neutral-600">A limpeza é permanente. Contas de usuário, configurações e backups ZIP não serão apagados.</p>
-        </div>
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input type="radio" name="data-reset-mode" value="all" checked={resetMode === "all"} onChange={() => setResetMode("all")} data-testid="reset-mode-all" />
-            Zerar todos os dados operacionais
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" name="data-reset-mode" value="partial" checked={resetMode === "partial"} onChange={() => setResetMode("partial")} data-testid="reset-mode-partial" />
-            Selecionar dados parciais
-          </label>
-        </div>
-        {resetMode === "partial" && (
-          <div className="grid sm:grid-cols-2 gap-2 border rounded p-3">
-            {resetOptions.map((option) => (
-              <label key={option.id} className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={selectedResetGroups.includes(option.id)}
-                  onChange={(event) => setSelectedResetGroups((selected) => event.target.checked
-                    ? [...selected, option.id]
-                    : selected.filter((id) => id !== option.id))}
-                  data-testid={`reset-group-${option.id}`}
-                />
-                <span>{option.label} <span className="text-xs text-neutral-500">({option.count})</span></span>
-              </label>
-            ))}
-          </div>
-        )}
-        {resetMode === "all" && (
-          <p className="text-xs text-neutral-500">
-            {resetOptions.reduce((count, option) => count + option.count, 0)} registros estimados em {resetOptions.length} grupos operacionais.
-          </p>
-        )}
-        <button
-          className="px-4 py-2 rounded-sm bg-red-800 text-white disabled:opacity-50"
-          onClick={resetSystemData}
-          disabled={!resetOptions.length || (resetMode === "partial" && !selectedResetGroups.length) || isPending("reset-data")}
-          data-testid="execute-data-reset"
-        >
-          APAGAR DADOS SELECIONADOS
-        </button>
-      </section>}
-
+          </>)}
+          {category === "backup" && (<>
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="day-backups-settings">
         <div>
           <h2 className="lokal-stencil text-sm mb-1">Backups locais</h2>
@@ -1017,123 +1227,55 @@ export default function Settings() {
           </div>
         </div>
       </section>}
-
-      {isAdmin && <section className="lokal-panel p-4">
-        <h2 className="lokal-stencil text-sm mb-3">Dados da empresa (impressão)</h2>
-        <div className="grid md:grid-cols-2 gap-3">
-          {STORE_FIELDS.map(([k, l]) => (
-            <label key={k}><div className="text-[11px] font-mono text-neutral-500 mb-1">{l}</div>
-              <input className="w-full border px-2 py-1.5 text-sm rounded-sm" value={s[k] || ""} onChange={(e) => setS({ ...s, [k]: e.target.value })} data-testid={`set-${k}`} />
-            </label>
-          ))}
+      {isAdmin && <section className="lokal-panel p-4 space-y-3 border border-red-300" data-testid="data-reset-settings">
+        <div>
+          <h2 className="lokal-stencil text-sm mb-1 text-red-900">Limpeza de dados do sistema</h2>
+          <p className="text-xs text-neutral-600">A limpeza é permanente. Contas de usuário, configurações e backups ZIP não serão apagados.</p>
         </div>
-        <button className="lokal-btn-primary mt-3" onClick={saveStore} disabled={isPending("save-store")} data-testid="save-settings">
-          {isPending("save-store") ? "SALVANDO..." : "SALVAR"}
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="radio" name="data-reset-mode" value="all" checked={resetMode === "all"} onChange={() => setResetMode("all")} data-testid="reset-mode-all" />
+            Zerar todos os dados operacionais
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" name="data-reset-mode" value="partial" checked={resetMode === "partial"} onChange={() => setResetMode("partial")} data-testid="reset-mode-partial" />
+            Selecionar dados parciais
+          </label>
+        </div>
+        {resetMode === "partial" && (
+          <div className="grid sm:grid-cols-2 gap-2 border rounded p-3">
+            {resetOptions.map((option) => (
+              <label key={option.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedResetGroups.includes(option.id)}
+                  onChange={(event) => setSelectedResetGroups((selected) => event.target.checked
+                    ? [...selected, option.id]
+                    : selected.filter((id) => id !== option.id))}
+                  data-testid={`reset-group-${option.id}`}
+                />
+                <span>{option.label} <span className="text-xs text-neutral-500">({option.count})</span></span>
+              </label>
+            ))}
+          </div>
+        )}
+        {resetMode === "all" && (
+          <p className="text-xs text-neutral-500">
+            {resetOptions.reduce((count, option) => count + option.count, 0)} registros estimados em {resetOptions.length} grupos operacionais.
+          </p>
+        )}
+        <button
+          className="px-4 py-2 rounded-sm bg-red-800 text-white disabled:opacity-50"
+          onClick={resetSystemData}
+          disabled={!resetOptions.length || (resetMode === "partial" && !selectedResetGroups.length) || isPending("reset-data")}
+          data-testid="execute-data-reset"
+        >
+          APAGAR DADOS SELECIONADOS
         </button>
       </section>}
-
-      {isAdmin && <section className="lokal-panel p-4">
-        <h2 className="lokal-stencil text-sm mb-3">Usuários e vendedores</h2>
-        <div className="overflow-x-auto">
-        <table className="w-full text-sm table-mono mb-3">
-          <thead className="bg-neutral-100 text-[11px]"><tr><th className="p-2 text-left">NOME</th><th className="text-left">LOGIN / E-MAIL</th><th className="text-left">PERFIL</th>{isAdmin && <><th className="text-left">VENDEDOR VINCULADO</th><th className="text-left">NOVA SENHA</th></>}<th></th></tr></thead>
-          <tbody>{users.map((u) => (
-            <tr key={u.id} className="border-t">
-              <td className="p-2">{u.name}{u.pending && <span className="block text-[10px] text-amber-700">Aguardando privilégios</span>}</td>
-              <td>{isAdmin ? <input className="border px-2 py-1 text-sm min-w-48" type="email" value={userEdits[u.id]?.email || ""}
-                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], email: e.target.value } })} aria-label={`Login de ${u.name}`} /> : u.email}</td>
-              <td>{isAdmin ? <select className="border px-2 py-1 text-sm" value={userEdits[u.id]?.role || u.role}
-                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], role: e.target.value } })} aria-label={`Privilégios de ${u.name}`}>
-                <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Administrador</option>
-              </select> : u.role}</td>
-              {isAdmin && <td><select
-                className="border px-2 py-1 text-sm min-w-40"
-                value={userEdits[u.id]?.vendor_id || ""}
-                disabled={(userEdits[u.id]?.role || u.role) !== "vendedor"}
-                onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], vendor_id: e.target.value } })}
-                aria-label={`Vendedor vinculado a ${u.name}`}
-                data-testid={`user-vendor-${u.id}`}
-              >
-                <option value="">— Nenhum —</option>
-                {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
-              </select></td>}
-              {isAdmin && <td><input className="border px-2 py-1 text-sm min-w-40" type="password" placeholder="Opcional · mínimo 12"
-                value={userEdits[u.id]?.password || ""} onChange={(e) => setUserEdits({ ...userEdits, [u.id]: { ...userEdits[u.id], password: e.target.value } })} aria-label={`Nova senha de ${u.name}`} /></td>}
-              <td className="whitespace-nowrap">{isAdmin && <>
-                <button className="text-green-800 p-1" onClick={() => updateUser(u.id)} disabled={isPending(`update-user:${u.id}`)} title="Salvar login e privilégios" data-testid={`save-user-${u.id}`}>
-                  {isPending(`update-user:${u.id}`) ? "Salvando..." : "Salvar"}
-                </button>
-                {u.id !== user.id && <button className="text-red-700 p-1" onClick={() => delUser(u.id)} data-testid={`del-user-${u.email}`}><Trash2 size={13} /></button>}
-              </>}</td></tr>
-          ))}</tbody>
-        </table>
+          </>)}
         </div>
-        {isAdmin ? (
-          <div className="grid md:grid-cols-6 gap-2">
-            <input className="border px-2 py-1.5 text-sm" placeholder="Nome" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} data-testid="nu-name" />
-            <input className="border px-2 py-1.5 text-sm" placeholder="E-mail" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} data-testid="nu-email" />
-            <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Senha · mínimo 12" minLength={12} value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} data-testid="nu-password" />
-            <select className="border px-2 py-1.5 text-sm" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })} data-testid="nu-role">
-              <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Admin</option>
-            </select>
-            {nu.role === "vendedor" && <select className="border px-2 py-1.5 text-sm" value={nu.vendor_id} onChange={(e) => setNu({ ...nu, vendor_id: e.target.value })} aria-label="Vendedor vinculado ao novo usuário" data-testid="nu-vendor">
-              <option value="">— Vincular vendedor —</option>
-              {vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
-            </select>}
-            <button className="lokal-btn-primary" onClick={addUser} disabled={isPending("add-user")} data-testid="nu-save">
-              {isPending("add-user") ? "ADICIONANDO..." : "ADICIONAR"}
-            </button>
-          </div>
-        ) : <div className="text-xs font-mono text-neutral-500">Apenas administradores podem gerenciar usuários.</div>}
-      </section>}
-
-      {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="registration-invitations">
-        <div>
-          <h2 className="lokal-stencil text-sm mb-1">Convites para cadastro</h2>
-          <p className="text-xs text-neutral-500">Cada convite pode ser usado uma única vez. A nova conta começa somente com acesso de visualização.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs font-mono">Validade</label>
-          <select className="border px-2 py-1.5 text-sm" value={inviteDays} onChange={(e) => setInviteDays(Number(e.target.value))} data-testid="invite-expiration">
-            {[1, 3, 7, 14, 30].map((days) => <option key={days} value={days}>{days} {days === 1 ? "dia" : "dias"}</option>)}
-          </select>
-          <button className="lokal-btn-primary" onClick={createInvite} disabled={isPending("create-invite")} data-testid="create-invite">
-            {isPending("create-invite") ? "GERANDO..." : "GERAR CONVITE"}
-          </button>
-        </div>
-        {createdInviteLink && <div className="flex flex-col sm:flex-row gap-2">
-          <input className="border px-2 py-1.5 text-sm flex-1 min-w-0" value={createdInviteLink} readOnly onFocus={(e) => e.target.select()} aria-label="Link do convite" data-testid="invite-link" />
-          <button className="lokal-btn-primary" onClick={copyInviteLink} data-testid="copy-invite">COPIAR LINK</button>
-        </div>}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm table-mono">
-            <thead className="bg-neutral-100 text-[11px]"><tr><th className="p-2 text-left">CRIADO</th><th className="text-left">VALIDADE</th><th className="text-left">STATUS</th><th></th></tr></thead>
-            <tbody>{invitations.map((invite) => {
-              const expired = new Date(invite.expires_at) <= new Date();
-              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : invite.claimed_at ? "Cadastro em andamento" : "Ativo";
-              return <tr key={invite.id} className="border-t">
-                <td className="p-2">{new Date(invite.created_at).toLocaleString("pt-BR")}</td>
-                <td>{new Date(invite.expires_at).toLocaleString("pt-BR")}</td>
-                <td>{status}</td>
-                <td className="text-right">{!invite.used_at && !invite.revoked_at && !expired && <button className="text-red-700 p-1" onClick={() => revokeInvite(invite.id)} data-testid={`revoke-invite-${invite.id}`}>Revogar</button>}</td>
-              </tr>;
-            })}</tbody>
-          </table>
-        </div>
-      </section>}
-
-      <section className="lokal-panel p-4">
-        <h2 className="lokal-stencil text-sm mb-3">Alterar minha senha</h2>
-        <div className="grid md:grid-cols-3 gap-2">
-          <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Senha atual" value={passwordChange.current_password}
-            onChange={(e) => setPasswordChange({ ...passwordChange, current_password: e.target.value })} data-testid="current-password" />
-          <input className="border px-2 py-1.5 text-sm" type="password" placeholder="Nova senha · mínimo 12 caracteres" minLength={12} value={passwordChange.new_password}
-            onChange={(e) => setPasswordChange({ ...passwordChange, new_password: e.target.value })} data-testid="new-password" />
-          <button className="lokal-btn-primary" onClick={changeOwnPassword} disabled={!passwordChange.current_password || passwordChange.new_password.length < 12 || isPending("change-password")} data-testid="change-password">
-            {isPending("change-password") ? "ALTERANDO..." : "ALTERAR SENHA"}
-          </button>
-        </div>
-      </section>
+      </div>
     </div>
   );
 }
