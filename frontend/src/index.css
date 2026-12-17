@@ -5,7 +5,7 @@
 @tailwind utilities;
 
 :root {
-  --system-bg-color: #F2EEE6;
+  --system-bg-color: #F5F0E6;
   --olive: #4B5320;
   --olive-dark: color-mix(in srgb, var(--olive) 82%, #000000);
   --khaki: #C3B091;
@@ -13,10 +13,10 @@
   --selection-blue: #1F67C9;
   --ink: #111111;
   --cream: #FBF9F4;
-  --line: #E2DCCF;
+  --line: #D9D2C3;
   --chip: #E8E2D5;
   --panel-bg: #FBF9F4;
-  --font-head: var(--font-head);
+  --font-head: 'Oswald', sans-serif;
   --font-body: 'Barlow', sans-serif;
   --title-color: #111111;
   --sidebar-bg: #111111;

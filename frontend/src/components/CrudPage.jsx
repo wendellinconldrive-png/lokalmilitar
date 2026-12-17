@@ -189,7 +189,7 @@ export const CrudPage = ({ title, subtitle, endpoint, fields, columns, defaults 
       {footer && footer(shown)}
 
       <Sheet open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
-        <SheetContent className="w-full md:max-w-2xl overflow-y-auto" style={{ background: "#FBF9F4" }}>
+        <SheetContent className="w-full md:max-w-2xl overflow-y-auto" style={{ background: "var(--panel-bg)", color: "var(--panel-fg)" }}>
           <SheetHeader><SheetTitle className="lokal-stencil">{editing?.id ? "Editar" : "Novo"} · {title}</SheetTitle></SheetHeader>
           {editing && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">

@@ -1,7 +1,17 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { enablePushNotifications as enableBrowserPushNotifications } from "@/lib/pushNotifications";
-import { useAuth, DEFAULT_THEME } from "@/contexts/AuthContext";
+import { useAuth } from "@/contexts/AuthContext";
+import {
+  BODY_FONTS,
+  DEFAULT_APPEARANCE,
+  HEAD_FONTS,
+  THEME_COLOR_GROUPS,
+  appearancePayload,
+  cardHeaderBackground,
+  normalizeHexColor,
+  sameAppearance,
+} from "@/lib/appearance";
 import { toast } from "sonner";
 import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw, FolderOpen, Palette, Building2, Users, DatabaseBackup } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -22,9 +32,13 @@ import {
 } from "@/lib/localBackups";
 import {
   DASHBOARD_KPIS,
-  DEFAULT_DASHBOARD_PREFERENCES,
+  dashboardItemIds,
   getDashboardGridPositions,
   mergeDashboardPreferences,
+  moveDashboardItem,
+  resetDashboardPreferences,
+  resolveDashboardOrder,
+  setDashboardGridPosition,
 } from "@/pages/dashboardPreferences";
 
 const COLORS = [
@@ -40,34 +54,14 @@ const Swatches = ({ colors, current, onPick, prefix }) => (
   <div className="flex flex-wrap gap-3">
     {colors.map((c) => (
       <button key={c.value} onClick={() => onPick(c.value)} data-testid={`${prefix}-${c.name}`}
-        className={`flex flex-col items-center gap-1 p-2 border rounded ${current === c.value ? "border-[#B8860B] ring-2 ring-[#B8860B]" : ""}`}>
+        className={`flex flex-col items-center gap-1 p-2 border rounded ${normalizeHexColor(current, "") === c.value ? "ring-2" : ""}`}
+        style={normalizeHexColor(current, "") === c.value ? { borderColor: "var(--gold)", "--tw-ring-color": "var(--gold)" } : undefined}>
         <span className="w-12 h-12 border rounded" style={{ background: c.value }} />
         <span className="text-[11px] font-head">{c.name}</span>
       </button>
     ))}
   </div>
 );
-const HEAD_FONTS = ["Oswald", "Bebas Neue", "Barlow Condensed", "Teko", "Black Ops One", "Saira Stencil One", "Rajdhani", "Roboto Condensed", "Archivo"];
-const BODY_FONTS = ["Barlow", "IBM Plex Sans", "Source Sans 3", "Nunito Sans", "Roboto Condensed", "Archivo", "Rajdhani"];
-const FUEL_TYPES = ["Gasolina", "Etanol", "Diesel", "GNV"];
-const DEFAULT_FUEL_PRICES = Object.fromEntries(FUEL_TYPES.map((fuel) => [fuel, 0]));
-const THEME_COLORS = [
-  ["title_color", "Títulos"],
-  ["text_color", "Textos"],
-  ["muted_text_color", "Textos secundários"],
-  ["border_color", "Contornos e divisórias"],
-  ["input_bg", "Fundo dos campos"],
-  ["input_text", "Texto dos campos"],
-  ["primary_color", "Botões principais e seleção"],
-  ["button_text", "Texto dos botões principais"],
-  ["accent_color", "Destaques e detalhes"],
-  ["chip_color", "Etiquetas e balões"],
-  ["card_header_bg", "Fundo dos cabeçalhos de cartões"],
-  ["card_header_text", "Texto dos cabeçalhos de cartões"],
-  ["sidebar_color", "Fundo do menu lateral"],
-  ["sidebar_text", "Texto do menu lateral"],
-];
-const dashboardItemId = (category) => `category:${category}`;
 const CATEGORY_ICONS = {
   aparencia: Palette,
   empresa: Building2,
@@ -75,79 +69,138 @@ const CATEGORY_ICONS = {
   avisos: Bell,
   backup: DatabaseBackup,
 };
-const dashboardItemLabel = (id, categories) => {
+const dashboardItemLabel = (id) => {
   if (id.startsWith("category:")) return `Estoque: ${id.slice("category:".length)}`;
   if (id === "chart") return "Gráfico de vendas";
   return DASHBOARD_KPIS.find((item) => item.id === id)?.label || id;
 };
+const sameDashboardPreferences = (first, second) =>
+  JSON.stringify(mergeDashboardPreferences(first)) === JSON.stringify(mergeDashboardPreferences(second));
 
-function ThemeSection({ theme, applyTheme, onSave, onReset, saving, resetting }) {
+const ColorField = ({ label, value, onChange, testId }) => (
+  <label className="flex items-center gap-3">
+    <input
+      type="color"
+      value={normalizeHexColor(value, "#000000").toLowerCase()}
+      onChange={(event) => onChange(event.target.value)}
+      className="w-12 h-10 border rounded cursor-pointer shrink-0"
+      aria-label={label}
+      data-testid={testId}
+    />
+    <span className="text-sm">{label} <span className="font-mono text-xs text-neutral-500">{normalizeHexColor(value, "")}</span></span>
+  </label>
+);
+
+// Uma seção só para todas as cores: antes fundo, janelas e tema salvavam
+// separados (e "balões" era duas cores diferentes). Agora cada propriedade
+// visual tem um controle, a prévia é imediata e um único salvar grava tudo.
+function AppearanceSection({ appearance, savedAppearance, previewAppearance, onSave, onDiscard, onReset, saving, resetting }) {
+  const { background_color: bg, panel_color: panel, theme } = appearance;
+  const dirty = !sameAppearance(appearance, savedAppearance);
+  const previewTheme = (patch) => previewAppearance({ theme: patch });
   return (
     <section className="lokal-panel p-4" data-testid="theme-section">
-      <h2 className="lokal-stencil text-sm mb-1">Aparência — fontes e cores</h2>
-      <p className="text-xs text-neutral-500 mb-3">Personalize cores do fundo, balões, textos, campos, contornos, menu, botões e cabeçalhos. As mudanças aparecem na hora; salve para manter em todas as abas.</p>
-      <div className="grid md:grid-cols-2 gap-3">
+      <h2 className="lokal-stencil text-sm mb-1">Aparência — cores e fontes</h2>
+      <p className="text-xs text-neutral-500 mb-3">
+        Cada cor aparece uma única vez, pelo que ela pinta. As mudanças aparecem na hora como prévia;
+        salve para manter em todos os aparelhos, ou descarte para voltar à aparência salva.
+      </p>
+
+      <h3 className="font-head text-xs mb-2">Fundo do sistema</h3>
+      <div className="flex flex-wrap items-start gap-3 mb-4">
+        <Swatches colors={COLORS} current={bg} onPick={(value) => previewAppearance({ background_color: value })} prefix="bg-color" />
+        <ColorField label="Personalizada" value={bg} onChange={(value) => previewAppearance({ background_color: value })} testId="bg-color-custom" />
+      </div>
+
+      <h3 className="font-head text-xs mb-1">Cartões e janelas</h3>
+      <p className="text-xs text-neutral-500 mb-2">Fundo dos cartões, formulários laterais, janelas e painéis.</p>
+      <div className="flex flex-wrap items-start gap-3 mb-4">
+        <Swatches colors={PANEL_COLORS} current={panel} onPick={(value) => previewAppearance({ panel_color: value })} prefix="panel-color" />
+        <ColorField label="Personalizada" value={panel} onChange={(value) => previewAppearance({ panel_color: value })} testId="panel-color-custom" />
+      </div>
+
+      <h3 className="font-head text-xs mb-2">Fontes</h3>
+      <div className="grid md:grid-cols-2 gap-3 mb-4">
         <label><div className="text-[11px] font-head text-neutral-600 mb-1">Fonte dos títulos</div>
-          <select className="lm-input" value={theme.font_head} onChange={(e) => applyTheme({ font_head: e.target.value })} data-testid="theme-font-head">
+          <select className="lm-input" value={theme.font_head} onChange={(e) => previewTheme({ font_head: e.target.value })} data-testid="theme-font-head">
             {HEAD_FONTS.map((f) => <option key={f} value={f} style={{ fontFamily: f }}>{f}</option>)}
           </select></label>
         <label><div className="text-[11px] font-head text-neutral-600 mb-1">Fonte dos textos</div>
-          <select className="lm-input" value={theme.font_body} onChange={(e) => applyTheme({ font_body: e.target.value })} data-testid="theme-font-body">
+          <select className="lm-input" value={theme.font_body} onChange={(e) => previewTheme({ font_body: e.target.value })} data-testid="theme-font-body">
             {BODY_FONTS.map((f) => <option key={f} value={f} style={{ fontFamily: f }}>{f}</option>)}
           </select></label>
-        {THEME_COLORS.filter(([key]) => key !== "card_header_bg" || !theme.card_header_metallic).map(([k, l]) => (
-          <label key={k} className="flex items-center gap-3">
-            <input type="color" value={theme[k]} onChange={(e) => applyTheme({ [k]: e.target.value })} className="w-12 h-10 border rounded cursor-pointer" data-testid={`theme-${k}`} />
-            <span className="text-sm">{l} <span className="font-mono text-xs text-neutral-500">{theme[k]}</span></span>
-          </label>
-        ))}
       </div>
+
+      {THEME_COLOR_GROUPS.map((group) => (
+        <div key={group.id} className="mb-4">
+          <h3 className="font-head text-xs mb-2">{group.label}</h3>
+          <div className="grid md:grid-cols-2 gap-3">
+            {group.fields
+              .filter(([key]) => key !== "card_header_bg" || !theme.card_header_metallic)
+              .map(([key, label]) => (
+                <ColorField
+                  key={key}
+                  label={label}
+                  value={theme[key]}
+                  onChange={(value) => previewTheme({ [key]: value })}
+                  testId={`theme-${key}`}
+                />
+              ))}
+          </div>
+        </div>
+      ))}
+
       <div className="border rounded p-3 mt-3 space-y-3" data-testid="metallic-header-gradient">
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={Boolean(theme.card_header_metallic)}
-            onChange={(event) => applyTheme({ card_header_metallic: event.target.checked })}
+            onChange={(event) => previewTheme({ card_header_metallic: event.target.checked })}
             data-testid="theme-card-header-metallic"
           />
           Degradê metálico nos cabeçalhos de cartões e tabelas
         </label>
-        {theme.card_header_metallic && (
+        {theme.card_header_metallic ? (
           <>
             <div className="grid sm:grid-cols-2 gap-3">
               {[["card_header_gradient_start", "Cor inicial"], ["card_header_gradient_middle", "Tom metálico intermediário"], ["card_header_gradient_end", "Cor final"]].map(([key, label]) => (
-                <label key={key} className="flex items-center gap-3">
-                  <input
-                    type="color"
-                    value={theme[key]}
-                    onChange={(event) => applyTheme({ [key]: event.target.value })}
-                    className="w-12 h-10 border rounded cursor-pointer"
-                    aria-label={label}
-                    data-testid={`theme-${key}`}
-                  />
-                  <span className="text-sm">{label} <span className="font-mono text-xs text-neutral-500">{theme[key]}</span></span>
-                </label>
+                <ColorField
+                  key={key}
+                  label={label}
+                  value={theme[key]}
+                  onChange={(value) => previewTheme({ [key]: value })}
+                  testId={`theme-${key}`}
+                />
               ))}
             </div>
-            <div
-              className="h-10 rounded border"
-              style={{
-                background: `linear-gradient(115deg, ${theme.card_header_gradient_start} 0%, color-mix(in srgb, ${theme.card_header_gradient_start} 65%, ${theme.card_header_gradient_middle}) 18%, ${theme.card_header_gradient_end} 40%, color-mix(in srgb, ${theme.card_header_gradient_end} 40%, ${theme.card_header_gradient_middle}) 52%, ${theme.card_header_gradient_start} 72%, ${theme.card_header_gradient_end} 100%)`,
-              }}
-              aria-label="Prévia do degradê metálico"
-              data-testid="metallic-header-gradient-preview"
-            />
+            <p className="text-xs text-neutral-500">Com o degradê ligado, ele substitui o fundo sólido dos cabeçalhos.</p>
           </>
-        )}
+        ) : null}
+        <div
+          className="h-10 rounded border"
+          style={{ background: cardHeaderBackground(theme) }}
+          aria-label="Prévia do fundo dos cabeçalhos"
+          data-testid="metallic-header-gradient-preview"
+        />
       </div>
+
       <div className="lm-card p-3 mt-3" data-testid="theme-preview">
         <h3 className="text-xl font-bold" style={{ color: "var(--title-color)" }}>Prévia do título</h3>
         <p className="text-sm">Texto de exemplo com a fonte escolhida para o corpo do sistema.</p>
         <button className="lm-btn lm-btn-olive mt-2">Botão principal</button>
       </div>
-      <div className="flex gap-2 mt-3">
-        <button className="lm-btn lm-btn-olive" onClick={() => onSave(theme)} disabled={saving} data-testid="theme-save">
+
+      {dirty && (
+        <p className="text-xs mt-3" data-testid="appearance-dirty">
+          Alterações de aparência ainda não salvas.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2 mt-3">
+        <button className="lm-btn lm-btn-olive" onClick={onSave} disabled={saving || !dirty} data-testid="theme-save">
           {saving ? "Salvando..." : "Salvar aparência"}
+        </button>
+        <button className="lm-btn lm-btn-outline" onClick={onDiscard} disabled={!dirty} data-testid="appearance-discard">
+          Descartar alterações
         </button>
         <button className="lm-btn lm-btn-outline" onClick={onReset} disabled={resetting} data-testid="theme-reset">
           {resetting ? "Restaurando..." : "Restaurar padrão"}
@@ -157,81 +210,53 @@ function ThemeSection({ theme, applyTheme, onSave, onReset, saving, resetting })
   );
 }
 
-function DashboardSection({ categories, initialPreferences, onSave, onChange, saving }) {
-  const [preferences, setPreferences] = useState(initialPreferences);
-  const itemIds = [
-    ...categories.map((category) => dashboardItemId(category.name)),
-    ...DASHBOARD_KPIS.map(({ id }) => id),
-    "chart",
-  ];
-  const order = [
-    ...preferences.order.filter((id) => itemIds.includes(id)),
-    ...itemIds.filter((id) => !preferences.order.includes(id)),
-  ];
+function DashboardSection({ categoryNames, savedPreferences, onSave, onChange, saving }) {
+  const [preferences, setPreferences] = useState(() => mergeDashboardPreferences(savedPreferences));
+  const itemIds = dashboardItemIds(categoryNames);
+  const order = resolveDashboardOrder(preferences.order, itemIds);
   const positionableItemIds = itemIds.filter((id) => id !== "chart");
   const gridPositions = getDashboardGridPositions(order, positionableItemIds, preferences.grid_positions);
+  const dirty = !sameDashboardPreferences(preferences, savedPreferences);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
+  // Configuração que chega do servidor (login/recarregar) entra na tela,
+  // mas não apaga edição em andamento se a resposta atrasar.
   useEffect(() => {
-    setPreferences(mergeDashboardPreferences(initialPreferences));
-  }, [initialPreferences]);
+    if (!dirtyRef.current) setPreferences(mergeDashboardPreferences(savedPreferences));
+  }, [savedPreferences]);
 
-  const update = (patch) => {
-    const next = mergeDashboardPreferences({ ...preferences, ...patch });
-    setPreferences(next);
-    onChange(next);
+  const update = (next) => {
+    const merged = mergeDashboardPreferences(next);
+    setPreferences(merged);
+    onChange(merged);
   };
-  const move = (id, offset) => {
-    const index = order.indexOf(id);
-    const target = index + offset;
-    if (target < 0 || target >= order.length) return;
-    const next = [...order];
-    [next[index], next[target]] = [next[target], next[index]];
-    const nextGridPositions = { ...gridPositions };
-    if (id !== "chart" && next[target] !== "chart") {
-      [nextGridPositions[id], nextGridPositions[next[target]]] = [nextGridPositions[next[target]], nextGridPositions[id]];
-    }
-    update({ order: next, grid_positions: nextGridPositions });
-  };
-  const moveToGridPosition = (id, field, value) => {
-    const current = gridPositions[id];
-    const target = { ...current, [field]: Number(value) };
-    const occupant = Object.entries(gridPositions).find(([otherId, position]) =>
-      otherId !== id && position.row === target.row && position.column === target.column,
-    )?.[0];
-    const nextGridPositions = { ...gridPositions, [id]: target };
-    if (occupant) nextGridPositions[occupant] = current;
-    const nextOrder = [...order].sort((firstId, secondId) => {
-      if (firstId === "chart") return 1;
-      if (secondId === "chart") return -1;
-      const first = nextGridPositions[firstId];
-      const second = nextGridPositions[secondId];
-      return first.row - second.row || first.column - second.column;
-    });
-    update({ order: nextOrder, grid_positions: nextGridPositions });
-  };
+  const patch = (values) => update({ ...preferences, ...values });
+  const discard = () => update(savedPreferences);
 
   return (
     <section className="lokal-panel p-4 space-y-4" data-testid="dashboard-customization">
       <div>
         <h2 className="lokal-stencil text-sm mb-1">Personalizar dashboard</h2>
-        <p className="text-xs text-neutral-500">Escolha os cartões visíveis, organize a posição na grade e ajuste o gráfico. Em telas menores, a posição se adapta à largura disponível.</p>
+        <p className="text-xs text-neutral-500">Marque os balões que aparecem e ponha na ordem que você quer com as setas ou pela linha e coluna da grade do PC (4 colunas). A lista abaixo é a ordem do dashboard no celular e no PC; as mudanças são prévia até salvar.</p>
       </div>
 
       <div>
         <h3 className="font-head text-xs mb-2">Cartões e ordem</h3>
-        <div className="grid md:grid-cols-2 gap-x-4">
+        <div className="max-w-3xl">
           {order.map((id, index) => (
             <div key={id} className="flex flex-wrap items-center gap-2 border-b py-2">
               <input
                 type="checkbox"
                 checked={preferences.visibility[id] !== false}
-                onChange={(event) => update({
+                className="w-5 h-5 shrink-0"
+                onChange={(event) => patch({
                   visibility: { ...preferences.visibility, [id]: event.target.checked },
                 })}
-                aria-label={`Mostrar ${dashboardItemLabel(id, categories)}`}
+                aria-label={`Mostrar ${dashboardItemLabel(id)}`}
                 data-testid={`dashboard-visible-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
               />
-              <span className="flex-1 text-sm">{dashboardItemLabel(id, categories)}</span>
+              <span className="flex-1 text-sm">{dashboardItemLabel(id)}</span>
               {id !== "chart" && (
                 <>
                   <label className="text-xs">
@@ -239,8 +264,8 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                     <select
                       className="lm-input ml-1 w-16 px-1 py-1"
                       value={gridPositions[id].row}
-                      onChange={(event) => moveToGridPosition(id, "row", event.target.value)}
-                      aria-label={`Linha de ${dashboardItemLabel(id, categories)}`}
+                      onChange={(event) => update(setDashboardGridPosition(preferences, itemIds, id, "row", event.target.value))}
+                      aria-label={`Linha de ${dashboardItemLabel(id)}`}
                       data-testid={`dashboard-row-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
                     >
                       {Array.from({ length: positionableItemIds.length }, (_, row) => row + 1).map((row) => (
@@ -253,8 +278,8 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                     <select
                       className="lm-input ml-1 w-16 px-1 py-1"
                       value={gridPositions[id].column}
-                      onChange={(event) => moveToGridPosition(id, "column", event.target.value)}
-                      aria-label={`Coluna de ${dashboardItemLabel(id, categories)}`}
+                      onChange={(event) => update(setDashboardGridPosition(preferences, itemIds, id, "column", event.target.value))}
+                      aria-label={`Coluna de ${dashboardItemLabel(id)}`}
                       data-testid={`dashboard-column-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
                     >
                       {[1, 2, 3, 4].map((column) => <option key={column} value={column}>{column}</option>)}
@@ -262,60 +287,79 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                   </label>
                 </>
               )}
-              <button className="lm-btn lm-btn-outline px-2 py-1" onClick={() => move(id, -1)} disabled={index === 0} aria-label={`Mover ${dashboardItemLabel(id, categories)} para cima`}>↑</button>
-              <button className="lm-btn lm-btn-outline px-2 py-1" onClick={() => move(id, 1)} disabled={index === order.length - 1} aria-label={`Mover ${dashboardItemLabel(id, categories)} para baixo`}>↓</button>
+              <button type="button" className="lm-btn lm-btn-outline min-w-[44px] min-h-[44px] justify-center px-2 py-1" onClick={() => update(moveDashboardItem(preferences, itemIds, id, -1))} disabled={index === 0} aria-label={`Mover ${dashboardItemLabel(id)} para cima`} data-testid={`dashboard-up-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}>↑</button>
+              <button type="button" className="lm-btn lm-btn-outline min-w-[44px] min-h-[44px] justify-center px-2 py-1" onClick={() => update(moveDashboardItem(preferences, itemIds, id, 1))} disabled={index === order.length - 1} aria-label={`Mover ${dashboardItemLabel(id)} para baixo`} data-testid={`dashboard-down-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}>↓</button>
             </div>
           ))}
         </div>
       </div>
 
-      <label className="flex items-center gap-3 text-sm">
-        <input
-          type="color"
-          value={preferences.colors.card_text}
-          onChange={(event) => update({
-            card_text_customized: true,
-            colors: { ...preferences.colors, card_text: event.target.value },
-          })}
-          className="w-12 h-10 border rounded cursor-pointer"
-          aria-label="Cor do texto dos cartões do Dashboard"
-          data-testid="dashboard-card-text-color"
-        />
-        Cor do texto dos cartões do Dashboard
-      </label>
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={preferences.card_text_customized}
+            onChange={(event) => patch({ card_text_customized: event.target.checked })}
+            data-testid="dashboard-card-text-customized"
+          />
+          Cor própria para o texto dos cartões do Dashboard
+        </label>
+        {preferences.card_text_customized ? (
+          <label className="flex items-center gap-3 text-sm">
+            <input
+              type="color"
+              value={normalizeHexColor(preferences.colors.card_text, "#222222").toLowerCase()}
+              onChange={(event) => patch({
+                colors: { ...preferences.colors, card_text: event.target.value },
+              })}
+              className="w-12 h-10 border rounded cursor-pointer"
+              aria-label="Cor do texto dos cartões do Dashboard"
+              data-testid="dashboard-card-text-color"
+            />
+            Texto dos cartões do Dashboard
+          </label>
+        ) : (
+          <p className="text-xs text-neutral-500">Sem cor própria, os cartões usam a cor de Textos da Aparência.</p>
+        )}
+      </div>
 
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
           checked={preferences.show_announcements}
-          onChange={(event) => update({ show_announcements: event.target.checked })}
+          onChange={(event) => patch({ show_announcements: event.target.checked })}
           data-testid="dashboard-announcements-visible"
         />
-        Mostrar o quadro de avisos quando o gráfico estiver oculto
+        Mostrar o quadro de avisos
       </label>
 
       <div className="grid md:grid-cols-2 gap-3">
         <label className="text-sm">Tipo de gráfico
-          <select className="lm-input mt-1" value={preferences.chart_type} onChange={(event) => update({ chart_type: event.target.value })} data-testid="dashboard-chart-type">
+          <select className="lm-input mt-1" value={preferences.chart_type} onChange={(event) => patch({ chart_type: event.target.value })} data-testid="dashboard-chart-type">
             <option value="linha">Linha</option>
             <option value="barras">Barras</option>
           </select>
         </label>
         <label className="text-sm">Período do gráfico
-          <select className="lm-input mt-1" value={preferences.chart_days} onChange={(event) => update({ chart_days: Number(event.target.value) })} data-testid="dashboard-chart-days">
+          <select className="lm-input mt-1" value={preferences.chart_days} onChange={(event) => patch({ chart_days: Number(event.target.value) })} data-testid="dashboard-chart-days">
             {[7, 14, 30].map((days) => <option key={days} value={days}>Últimos {days} dias</option>)}
           </select>
         </label>
       </div>
 
-      <div className="flex gap-2">
-        <button className="lm-btn lm-btn-olive" onClick={() => onSave(preferences)} disabled={saving} data-testid="dashboard-save">
+      {dirty && (
+        <p className="text-xs" data-testid="dashboard-dirty">
+          Alterações do dashboard ainda não salvas.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button className="lm-btn lm-btn-olive" onClick={() => onSave(preferences)} disabled={saving || !dirty} data-testid="dashboard-save">
           {saving ? "Salvando..." : "Salvar dashboard"}
         </button>
-        <button className="lm-btn lm-btn-outline" onClick={() => update({
-          ...DEFAULT_DASHBOARD_PREFERENCES,
-          order: itemIds,
-        })} data-testid="dashboard-reset">Restaurar padrão</button>
+        <button className="lm-btn lm-btn-outline" onClick={discard} disabled={!dirty} data-testid="dashboard-discard">
+          Descartar alterações
+        </button>
+        <button className="lm-btn lm-btn-outline" onClick={() => update(resetDashboardPreferences(preferences, itemIds))} data-testid="dashboard-reset">Restaurar padrão</button>
       </div>
     </section>
   );
@@ -327,12 +371,14 @@ const STORE_FIELDS = [
 ];
 
 export default function Settings() {
-  const { user, logout, bg, applyBg, panel, applyPanel, theme, applyTheme, dashboardPreferences, applyDashboardPreferences } = useAuth();
+  const { user, logout, appearance, savedAppearance, previewAppearance, commitAppearance, discardAppearancePreview, savedDashboardPreferences, applyDashboardPreferences, previewDashboardPreferences } = useAuth();
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const [s, setS] = useState(null);
   const [users, setUsers] = useState([]);
   const [vendors, setVendors] = useState([]);
-  const [categories, setCategories] = useState([]);
+  // Nomes dos balões de categoria que o Dashboard realmente mostra
+  // (totals_by_cat), não todas as categorias cadastradas.
+  const [dashboardCategoryNames, setDashboardCategoryNames] = useState([]);
   const [nu, setNu] = useState({ name: "", email: "", password: "", role: "visualizador", vendor_id: "" });
   const [userEdits, setUserEdits] = useState({});
   const [passwordChange, setPasswordChange] = useState({ current_password: "", new_password: "" });
@@ -411,7 +457,11 @@ export default function Settings() {
         window.history.replaceState({}, "", window.location.pathname);
       }
     }
-    api.get("/categories").then((r) => setCategories(r.data)).catch(() => {});
+    if (user?.role === "admin" || user?.role === "vendedor") {
+      api.get("/dashboard", { params: { days: 7 } })
+        .then((r) => setDashboardCategoryNames(Object.keys(r.data.totals_by_cat || {})))
+        .catch((error) => toast.error(error.response?.data?.detail || "Não foi possível carregar os balões do dashboard"));
+    }
     if (isAdmin) {
       loadUsers();
       api.get("/vendors").then((response) => setVendors(response.data)).catch((error) => {
@@ -426,7 +476,7 @@ export default function Settings() {
         toast.error(error.response?.data?.detail || "Não foi possível carregar a numeração dos pedidos");
       });
     }
-  }, [applyDashboardPreferences, isAdmin]);
+  }, [applyDashboardPreferences, isAdmin, user?.role]);
 
   const connectGoogleCalendar = async () => {
     try {
@@ -652,53 +702,45 @@ export default function Settings() {
     }
   };
 
-  const pickColor = async (c) => {
-    applyBg(c);
+  // Salvar grava fundo, janelas e tema juntos; se falhar, a tela volta
+  // para a última aparência salva em vez de ficar com a prévia.
+  const saveAppearance = () => withSubmitLock("save-theme", async () => {
     try {
-      await api.put("/settings", { background_color: c });
-      toast.success("Fundo atualizado");
-    } catch {
-      toast.error("Não foi possível salvar a cor de fundo");
-    }
-  };
-  const pickPanel = async (c) => {
-    applyPanel(c);
-    try {
-      await api.put("/settings", { panel_color: c });
-      toast.success("Cor das janelas atualizada");
-    } catch {
-      toast.error("Não foi possível salvar a cor das janelas");
-    }
-  };
-  const saveTheme = (t) => withSubmitLock("save-theme", async () => {
-    try {
-      await api.put("/settings", { theme: t });
+      const { data } = await api.put("/settings", appearancePayload(appearance));
+      commitAppearance(data);
       toast.success("Aparência salva");
     } catch {
+      discardAppearancePreview();
       toast.error("Não foi possível salvar a aparência");
     }
   });
   const saveDashboard = (preferences) => withSubmitLock("save-dashboard", async () => {
     try {
-      await api.put("/settings", { dashboard_preferences: preferences });
-      applyDashboardPreferences(preferences);
+      const { data } = await api.put("/settings", { dashboard_preferences: preferences });
+      // Vale o que o servidor gravou (normalizado), não a prévia local.
+      applyDashboardPreferences(data.dashboard_preferences || preferences);
       toast.success("Dashboard salvo");
-    } catch {
-      toast.error("Não foi possível salvar o dashboard");
+    } catch (error) {
+      previewDashboardPreferences(savedDashboardPreferences);
+      toast.error(error.response?.data?.detail || "Não foi possível salvar o dashboard");
     }
   });
   const resetAppearance = () => withSubmitLock("reset-appearance", async () => {
-    applyTheme(DEFAULT_THEME);
-    applyBg("#F5F0E6");
-    applyPanel("#FBF9F4");
+    // Só desliga a cor própria; prévia não salva dos balões não entra.
+    const dashboard = mergeDashboardPreferences({
+      ...savedDashboardPreferences,
+      card_text_customized: false,
+    });
     try {
-      await api.put("/settings", {
-        theme: DEFAULT_THEME,
-        background_color: "#F5F0E6",
-        panel_color: "#FBF9F4",
+      const { data } = await api.put("/settings", {
+        ...appearancePayload(DEFAULT_APPEARANCE),
+        dashboard_preferences: dashboard,
       });
+      commitAppearance(data);
+      applyDashboardPreferences(data.dashboard_preferences || dashboard);
       toast.success("Aparência padrão restaurada");
     } catch {
+      discardAppearancePreview();
       toast.error("Não foi possível salvar a aparência padrão");
     }
   });
@@ -813,39 +855,20 @@ export default function Settings() {
         </nav>
         <div className="lm-settings-content">
           {category === "aparencia" && (<>
-      <section className="lokal-panel p-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <h2 className="lokal-stencil text-sm">Cor de fundo do sistema</h2>
-          <label className="flex items-center gap-2 text-xs font-mono">
-            Personalizada
-            <input type="color" value={bg} onChange={(e) => applyBg(e.target.value)} onBlur={(e) => pickColor(e.target.value)} aria-label="Cor personalizada do fundo" />
-          </label>
-        </div>
-        <Swatches colors={COLORS} current={bg} onPick={pickColor} prefix="bg-color" />
-      </section>
-      <section className="lokal-panel p-4">
-        <div className="flex items-center justify-between gap-3 mb-1">
-          <h2 className="lokal-stencil text-sm">Cor das janelas e balões</h2>
-          <label className="flex items-center gap-2 text-xs font-mono">
-            Personalizada
-            <input type="color" value={panel} onChange={(e) => applyPanel(e.target.value)} onBlur={(e) => pickPanel(e.target.value)} aria-label="Cor personalizada das janelas e balões" />
-          </label>
-        </div>
-        <p className="text-xs text-neutral-500 mb-3">Aplica-se a cartões, formulários laterais, janelas, balões e painéis.</p>
-        <Swatches colors={PANEL_COLORS} current={panel} onPick={pickPanel} prefix="panel-color" />
-      </section>
-      <ThemeSection
-        theme={theme}
-        applyTheme={applyTheme}
-        onSave={saveTheme}
+      <AppearanceSection
+        appearance={appearance}
+        savedAppearance={savedAppearance}
+        previewAppearance={previewAppearance}
+        onSave={saveAppearance}
+        onDiscard={discardAppearancePreview}
         onReset={resetAppearance}
         saving={isPending("save-theme")}
         resetting={isPending("reset-appearance")}
       />
       <DashboardSection
-        categories={categories}
-        initialPreferences={dashboardPreferences}
-        onChange={applyDashboardPreferences}
+        categoryNames={dashboardCategoryNames}
+        savedPreferences={savedDashboardPreferences}
+        onChange={previewDashboardPreferences}
         onSave={saveDashboard}
         saving={isPending("save-dashboard")}
       />

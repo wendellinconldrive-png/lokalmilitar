@@ -905,7 +905,7 @@ class Settings(BaseModel):
     address: str = DEFAULT_DEPOT_ADDRESS
     pix_key: str = ""
     fuel_prices: dict = Field(default_factory=lambda: DEFAULT_FUEL_PRICES.copy())
-    background_color: str = "#F5F5F5"
+    background_color: str = "#F5F0E6"
     print_header_html: str = ""
     print_footer_text: str = "Obrigado pela preferência! - Lokal Militar"
 
@@ -3975,6 +3975,10 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
     appearance_fields = {"background_color", "panel_color", "theme", "dashboard_preferences"}
     allowed_fields = (set(Settings.model_fields) - {"id"}) | appearance_fields
     payload = {key: value for key, value in payload.items() if key in allowed_fields}
+    if user.get("role") == "visualizador" and set(payload) & appearance_fields:
+        # Aparência e balões do dashboard são do sistema inteiro e a tela
+        # nem mostra a categoria para visualizador; pela API também não.
+        raise HTTPException(403, "Somente administradores e vendedores podem alterar a aparência")
     if user.get("role") != "admin":
         unauthorized = set(payload) - appearance_fields
         if unauthorized:
@@ -3987,17 +3991,123 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
         if not isinstance(payload[field], str) or len(payload[field]) > 500:
             raise HTTPException(400, f"Campo inválido: {field}")
     for field in ("background_color", "panel_color"):
-        if field in payload and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
-            raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+        if field in payload:
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
+                raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+            payload[field] = str(payload[field]).upper()
     if "theme" in payload:
+        # Uma fonte da verdade por cor: só chaves conhecidas, cores em
+        # #RRGGBB e fontes da lista que a tela oferece. Chave desconhecida
+        # é descartada; valor inválido é recusado em vez de gravado cru.
         theme = payload["theme"]
-        if not isinstance(theme, dict) or any(
-            not isinstance(value, (str, bool)) or (isinstance(value, str) and len(value) > 100)
-            for value in theme.values()
-        ):
+        if not isinstance(theme, dict):
             raise HTTPException(400, "Tema inválido")
-    if "dashboard_preferences" in payload and not isinstance(payload["dashboard_preferences"], dict):
-        raise HTTPException(400, "Preferências do dashboard inválidas")
+        theme_color_keys = {
+            "title_color", "text_color", "muted_text_color", "border_color",
+            "input_bg", "input_text", "primary_color", "button_text",
+            "accent_color", "chip_color", "card_header_bg", "card_header_text",
+            "sidebar_color", "sidebar_text", "card_header_gradient_start",
+            "card_header_gradient_middle", "card_header_gradient_end",
+        }
+        theme_fonts = {
+            "font_head": {"Oswald", "Bebas Neue", "Barlow Condensed", "Teko", "Black Ops One", "Saira Stencil One", "Rajdhani", "Roboto Condensed", "Archivo"},
+            "font_body": {"Barlow", "IBM Plex Sans", "Source Sans 3", "Nunito Sans", "Roboto Condensed", "Archivo", "Rajdhani"},
+        }
+        normalized_theme = {}
+        for key, value in theme.items():
+            if key in theme_color_keys:
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(value)):
+                    raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+                normalized_theme[key] = str(value).upper()
+            elif key in theme_fonts:
+                if value not in theme_fonts[key]:
+                    raise HTTPException(400, "Fonte inválida")
+                normalized_theme[key] = value
+            elif key == "card_header_metallic":
+                if not isinstance(value, bool):
+                    raise HTTPException(400, "Tema inválido")
+                normalized_theme[key] = value
+        # Tema parcial mescla com o vigente em vez de apagar as demais cores.
+        current = await db.settings.find_one({"id": "singleton"}, {"_id": 0, "theme": 1})
+        payload["theme"] = {
+            **((current or {}).get("theme") or {}),
+            **normalized_theme,
+        }
+    if "dashboard_preferences" in payload:
+        # Seleção e ordem dos balões: só chaves conhecidas e tipos que a
+        # tela sabe aplicar. Antes qualquer valor era gravado cru (ordem
+        # duplicada, visibilidade não booleana, posição fora da grade) e
+        # a tela ignorava ou quebrava a ordem ao recarregar.
+        preferences = payload["dashboard_preferences"]
+        if not isinstance(preferences, dict):
+            raise HTTPException(400, "Preferências do dashboard inválidas")
+        invalid = HTTPException(400, "Preferências do dashboard inválidas")
+        normalized = {}
+        if "visibility" in preferences:
+            visibility = preferences["visibility"]
+            if not isinstance(visibility, dict) or any(
+                not isinstance(key, str) or not isinstance(value, bool)
+                for key, value in visibility.items()
+            ):
+                raise invalid
+            normalized["visibility"] = visibility
+        if "order" in preferences:
+            order = preferences["order"]
+            if not isinstance(order, list) or len(order) > 200 or any(
+                not isinstance(item, str) or not item or len(item) > 200
+                for item in order
+            ):
+                raise invalid
+            normalized["order"] = list(dict.fromkeys(order))
+        if "grid_positions" in preferences:
+            positions = preferences["grid_positions"]
+            if not isinstance(positions, dict):
+                raise invalid
+            normalized_positions = {}
+            for key, position in positions.items():
+                if not isinstance(key, str) or not isinstance(position, dict):
+                    raise invalid
+                row, column = position.get("row"), position.get("column")
+                if (
+                    isinstance(row, bool) or not isinstance(row, int) or not 1 <= row <= 200
+                    or isinstance(column, bool) or not isinstance(column, int) or not 1 <= column <= 4
+                ):
+                    raise invalid
+                normalized_positions[key] = {"row": row, "column": column}
+            normalized["grid_positions"] = normalized_positions
+        for key in ("card_text_customized", "show_announcements"):
+            if key in preferences:
+                if not isinstance(preferences[key], bool):
+                    raise invalid
+                normalized[key] = preferences[key]
+        if "chart_type" in preferences:
+            if preferences["chart_type"] not in ("linha", "barras"):
+                raise invalid
+            normalized["chart_type"] = preferences["chart_type"]
+        if "chart_days" in preferences:
+            if preferences["chart_days"] not in (7, 14, 30):
+                raise invalid
+            normalized["chart_days"] = preferences["chart_days"]
+        if "colors" in preferences:
+            colors = preferences["colors"]
+            if not isinstance(colors, dict):
+                raise invalid
+            card_text = colors.get("card_text")
+            if card_text is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(card_text)):
+                raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+            # Só o texto dos cartões é cor própria do dashboard; as demais
+            # cores vêm da Aparência e não ficam gravadas em duplicidade.
+            normalized["colors"] = {"card_text": str(card_text).upper()} if card_text else {}
+        # Preferência parcial mescla com a vigente em vez de apagar o
+        # resto da seleção/ordem.
+        current = await db.settings.find_one(
+            {"id": "singleton"}, {"_id": 0, "dashboard_preferences": 1}
+        )
+        current_preferences = (current or {}).get("dashboard_preferences")
+        payload["dashboard_preferences"] = {
+            **(current_preferences if isinstance(current_preferences, dict) else {}),
+            **normalized,
+        }
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):

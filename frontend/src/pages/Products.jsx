@@ -615,7 +615,7 @@ export default function Products() {
       {montar && <MontarDialog product={montar} byId={byId} onClose={() => setMontar(null)} onDone={() => { setMontar(null); load(); }} />}
 
       <Sheet open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
-        <SheetContent className="w-full sm:max-w-3xl overflow-y-auto" style={{ background: "#FBF9F4" }}>
+        <SheetContent className="w-full sm:max-w-3xl overflow-y-auto" style={{ background: "var(--panel-bg)", color: "var(--panel-fg)" }}>
           <SheetHeader><SheetTitle className="font-head text-xl">{editing?.id ? "Editar produto" : "Novo produto"}</SheetTitle></SheetHeader>
           {editing && (
             <div className="space-y-4 mt-4">

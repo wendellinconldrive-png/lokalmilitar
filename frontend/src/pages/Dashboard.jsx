@@ -191,7 +191,9 @@ export default function Dashboard() {
   const colors = {
     background: "transparent",
     card_background: "var(--panel-bg)",
-    card_text: "var(--system-text-color)",
+    // Cor própria do dashboard vale para cartões, avisos e gráfico;
+    // sem ela, segue a cor de Textos da Aparência.
+    card_text: textColor || "var(--system-text-color)",
     card_border: "var(--line)",
     chart_line: "var(--olive)",
     chart_accent: "var(--gold)",
