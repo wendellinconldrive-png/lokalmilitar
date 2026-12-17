@@ -369,6 +369,9 @@ function DashboardSection({ categoryNames, savedPreferences, onSave, onChange, s
   );
 }
 
+const FUEL_TYPES = ["Gasolina", "Etanol", "Diesel", "GNV"];
+const DEFAULT_FUEL_PRICES = Object.fromEntries(FUEL_TYPES.map((fuel) => [fuel, 0]));
+
 const STORE_FIELDS = [
   ["store_full_name", "Razão social"], ["cnpj", "CNPJ"], ["address", "Endereço"], ["phone", "Telefone"],
   ["instagram", "Instagram"], ["pix_key", "Chave PIX"], ["print_footer_text", "Rodapé da impressão"],
