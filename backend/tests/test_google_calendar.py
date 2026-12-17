@@ -68,7 +68,7 @@ def test_calendar_events_include_dashboard_maintenance_and_open_orders():
     assert events["pending_order:order-1"]["recurrence"] == ["RRULE:FREQ=DAILY"]
 
 
-def test_due_notifications_cover_event_day_previous_day_and_pending_orders():
+def test_due_notifications_cover_event_day_previous_day_and_maintenance():
     today = date(2026, 11, 3)
     notifications = google_calendar.build_due_notifications(
         [
@@ -105,7 +105,6 @@ def test_due_notifications_cover_event_day_previous_day_and_pending_orders():
         "dashboard_event:event-tomorrow:2026-11-04:1",
         "dashboard_event:event-today:2026-11-03:0",
         "maintenance:maintenance-today:2026-11-03:0",
-        "pending_order:order-pending:2026-11-03",
     }
 
 

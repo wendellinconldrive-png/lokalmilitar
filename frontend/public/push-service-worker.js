@@ -9,6 +9,12 @@ self.addEventListener("push", (event) => {
     body: payload.body || "Você tem um novo aviso.",
     icon: "/icon-192.png",
     badge: "/icon-192.png",
+    // Mesmo evento não empilha duplicado na área de notificação; evento
+    // novo do mesmo tipo substitui o anterior e volta a alertar.
+    tag: payload.tag || payload.type || "lokal-militar",
+    renotify: true,
+    vibrate: [120, 60, 120],
+    timestamp: Date.now(),
     data: { url: payload.url || "/" },
   }));
 });

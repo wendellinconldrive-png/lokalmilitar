@@ -283,6 +283,7 @@ def build_due_notifications(dashboard_events, expenses, orders, today=None):
             notifications.append(
                 {
                     "id": f"dashboard_event:{event['id']}:{event_date}:{days_before}",
+                    "type": "dashboard_event",
                     "title": f"Evento {label}: {event.get('title') or 'Lokal Militar'}",
                     "body": event.get("description") or "Confira o quadro de avisos.",
                     "url": "/",
@@ -304,6 +305,7 @@ def build_due_notifications(dashboard_events, expenses, orders, today=None):
             notifications.append(
                 {
                     "id": f"maintenance:{expense['id']}:{event_date}:{days_before}",
+                    "type": "maintenance",
                     "title": f"Revisão {label}: {vehicle or 'veículo'}",
                     "body": expense.get("description")
                     or "Há uma revisão de veículo programada.",
@@ -311,20 +313,8 @@ def build_due_notifications(dashboard_events, expenses, orders, today=None):
                 }
             )
 
-    for order in orders:
-        if order.get("status") in ("Entregue", "Retirado", "Cancelado"):
-            continue
-        created = local_date(order.get("created_at"))
-        if not created or today <= created:
-            continue
-        notifications.append(
-            {
-                "id": f"pending_order:{order['id']}:{today}",
-                "title": f"Pedido #{order.get('number', '')} ainda pendente",
-                "body": f"Status: {order.get('status') or 'Pendente'}",
-                "url": "/pedidos",
-            }
-        )
+    # Pedidos pendentes viraram um resumo diário único em
+    # push_notifications.build_scheduled_notifications (sem um push por pedido).
     return notifications
 
 
