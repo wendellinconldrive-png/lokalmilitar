@@ -350,16 +350,17 @@ export default function Settings() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [googleCalendar, setGoogleCalendar] = useState(null);
   const [pushStatus, setPushStatus] = useState(null);
+  const [loadError, setLoadError] = useState("");
   const isAdmin = user?.role === "admin";
   const isMobile = useIsMobile();
   const [selectedCategory, setSelectedCategory] = useState(() => (
     // Retorno da conexão com Google Agenda cai direto na categoria Avisos.
     new URLSearchParams(window.location.search).has("google_calendar")
       ? "avisos"
-      : defaultSettingsCategory(user?.role === "admin")
+      : defaultSettingsCategory(user?.role)
   ));
-  const category = resolveSettingsCategory(selectedCategory, isAdmin);
-  const setCategory = (id) => setSelectedCategory(resolveSettingsCategory(id, isAdmin));
+  const category = resolveSettingsCategory(selectedCategory, user?.role);
+  const setCategory = (id) => setSelectedCategory(resolveSettingsCategory(id, user?.role));
 
   const loadUsers = () => api.get("/auth/users").then((r) => {
     setUsers(r.data);
@@ -383,6 +384,8 @@ export default function Settings() {
     api.get("/settings").then((r) => {
       setS(r.data);
       if (r.data.dashboard_preferences) applyDashboardPreferences(r.data.dashboard_preferences);
+    }).catch((error) => {
+      setLoadError(error.response?.data?.detail || "Não foi possível carregar as configurações");
     });
     (async () => {
       try {
@@ -408,7 +411,7 @@ export default function Settings() {
         window.history.replaceState({}, "", window.location.pathname);
       }
     }
-    api.get("/categories").then((r) => setCategories(r.data));
+    api.get("/categories").then((r) => setCategories(r.data)).catch(() => {});
     if (isAdmin) {
       loadUsers();
       api.get("/vendors").then((response) => setVendors(response.data)).catch((error) => {
@@ -465,7 +468,7 @@ export default function Settings() {
       setPushStatus((current) => ({ ...current, subscribed: true }));
       toast.success("Notificações ativadas neste navegador");
     } catch (error) {
-      toast.error(error.response?.data?.detail || "Não foi possível ativar as notificações neste navegador");
+      toast.error(error.response?.data?.detail || error.message || "Não foi possível ativar as notificações neste navegador");
     }
   });
 
@@ -480,7 +483,7 @@ export default function Settings() {
       setPushStatus((current) => ({ ...current, subscribed: false }));
       toast.success("Notificações desativadas neste navegador");
     } catch (error) {
-      toast.error(error.response?.data?.detail || "Não foi possível desativar as notificações");
+      toast.error(error.response?.data?.detail || error.message || "Não foi possível desativar as notificações");
     }
   });
 
@@ -772,14 +775,21 @@ export default function Settings() {
     }
   };
 
-  if (!s) return <div className="font-mono">Carregando...</div>;
+  if (!s) {
+    return loadError ? (
+      <div className="lokal-panel p-4 space-y-3" data-testid="settings-load-error">
+        <p className="text-sm text-red-800">{loadError}</p>
+        <button className="lm-btn lm-btn-olive" onClick={() => window.location.reload()}>Tentar de novo</button>
+      </div>
+    ) : <div className="font-mono">Carregando...</div>;
+  }
 
   return (
     <div data-testid="settings-page">
       <div className="lm-page-head"><h1>Configurações</h1><p>Ajustes do sistema, organizados por categoria</p></div>
       <div className="lm-settings-layout">
         <nav className="lm-settings-nav" aria-label="Categorias de configurações" data-testid="settings-nav">
-          {visibleSettingsCategories(isAdmin).map((item) => {
+          {visibleSettingsCategories(user?.role).map((item) => {
             const Icon = CATEGORY_ICONS[item.id];
             const active = category === item.id;
             return (
@@ -998,7 +1008,7 @@ export default function Settings() {
             <input className="lm-input" placeholder="Nome" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} data-testid="nu-name" />
             <input className="lm-input" placeholder="E-mail" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} data-testid="nu-email" />
             <input className="lm-input" type="password" placeholder="Senha · mínimo 12" minLength={12} value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} data-testid="nu-password" />
-            <select className="lm-input" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })} data-testid="nu-role">
+            <select className="lm-input" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value, vendor_id: e.target.value === "vendedor" ? nu.vendor_id : "" })} data-testid="nu-role">
               <option value="visualizador">Somente visualização</option><option value="vendedor">Vendedor</option><option value="admin">Admin</option>
             </select>
             {nu.role === "vendedor" && <select className="lm-input" value={nu.vendor_id} onChange={(e) => setNu({ ...nu, vendor_id: e.target.value })} aria-label="Vendedor vinculado ao novo usuário" data-testid="nu-vendor">
@@ -1033,7 +1043,8 @@ export default function Settings() {
           <div className="lm-cards" data-testid="invites-cards">
             {invitations.map((invite) => {
               const expired = new Date(invite.expires_at) <= new Date();
-              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : invite.claimed_at ? "Cadastro em andamento" : "Ativo";
+              const claimActive = invite.claimed_at && (Date.now() - new Date(invite.claimed_at).getTime()) < 15 * 60 * 1000;
+              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : claimActive ? "Cadastro em andamento" : "Ativo";
               const badge = status === "Ativo" ? "ok" : status === "Cadastro em andamento" ? "warn" : "late";
               return (
                 <article key={invite.id} className="lm-record-card">
@@ -1062,7 +1073,8 @@ export default function Settings() {
             <thead className="bg-neutral-100 text-[11px]"><tr><th className="p-2 text-left">CRIADO</th><th className="text-left">VALIDADE</th><th className="text-left">STATUS</th><th></th></tr></thead>
             <tbody>{invitations.map((invite) => {
               const expired = new Date(invite.expires_at) <= new Date();
-              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : invite.claimed_at ? "Cadastro em andamento" : "Ativo";
+              const claimActive = invite.claimed_at && (Date.now() - new Date(invite.claimed_at).getTime()) < 15 * 60 * 1000;
+              const status = invite.revoked_at ? "Revogado" : invite.used_at ? "Utilizado" : expired ? "Expirado" : claimActive ? "Cadastro em andamento" : "Ativo";
               return <tr key={invite.id} className="border-t">
                 <td className="p-2">{new Date(invite.created_at).toLocaleString("pt-BR")}</td>
                 <td>{new Date(invite.expires_at).toLocaleString("pt-BR")}</td>
@@ -1186,7 +1198,7 @@ export default function Settings() {
             <div className="space-y-2">
               {dayBackups.map((backup) => (
                 <div key={backup.id} className="flex flex-wrap items-center justify-between gap-2 border rounded p-2">
-                  <span className="text-sm">{backup.day.split("-").reverse().join("/")} · {new Date(backup.created_at).toLocaleString("pt-BR")} · {(Number(backup.size_bytes || 0) / 1024 / 1024).toFixed(2)} MB</span>
+                  <span className="text-sm">{(backup.day || "").split("-").reverse().join("/") || "Sem data"} · {new Date(backup.created_at).toLocaleString("pt-BR")} · {(Number(backup.size_bytes || 0) / 1024 / 1024).toFixed(2)} MB</span>
                   <div className="flex gap-2">
                     <button className="lm-btn lm-btn-dark" onClick={() => downloadBackup(backup)} data-testid={`download-backup-${backup.id}`}>
                       <Download size={14} />Salvar antigo no PC

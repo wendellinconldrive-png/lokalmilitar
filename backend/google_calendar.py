@@ -356,11 +356,17 @@ def sync_calendar(token, events, mappings):
             json.dumps(event, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
         if existing and event_id and existing.get("event_hash") == event_hash:
-            updated_mappings[source_key] = {
-                "event_id": event_id,
-                "event_hash": event_hash,
-            }
-            continue
+            # Confere se o evento ainda existe: apagado/cancelado no Google
+            # precisa ser recriado, não dado como sincronizado.
+            check = _google_request(
+                "GET", f"/calendars/primary/events/{event_id}", refreshed
+            )
+            if check.status_code == 200 and check.json().get("status") != "cancelled":
+                updated_mappings[source_key] = {
+                    "event_id": event_id,
+                    "event_hash": event_hash,
+                }
+                continue
         if event_id:
             response = _google_request(
                 "PUT",
@@ -391,8 +397,11 @@ def sync_calendar(token, events, mappings):
                 refreshed,
                 json=event,
             )
-        if response.status_code not in (404, 409):
-            event_id = response.json().get("id", event_id)
+        if response.status_code in (404, 409, 410):
+            raise ValueError(
+                "O Google Agenda recusou criar/atualizar um evento; tente sincronizar novamente"
+            )
+        event_id = response.json().get("id", event_id)
         updated_mappings[source_key] = {"event_id": event_id, "event_hash": event_hash}
 
     for source_key, mapping in mappings.items():

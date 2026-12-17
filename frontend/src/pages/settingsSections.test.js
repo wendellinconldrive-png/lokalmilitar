@@ -7,7 +7,7 @@ import {
 
 describe("settingsSections", () => {
   test("admin vê todas as categorias, na ordem do submenu", () => {
-    expect(visibleSettingsCategories(true).map((c) => c.id)).toEqual([
+    expect(visibleSettingsCategories("admin").map((c) => c.id)).toEqual([
       "aparencia",
       "empresa",
       "usuarios",
@@ -16,25 +16,33 @@ describe("settingsSections", () => {
     ]);
   });
 
-  test("não-admin não vê Empresa nem Backup e dados", () => {
-    expect(visibleSettingsCategories(false).map((c) => c.id)).toEqual([
+  test("vendedor não vê Empresa nem Backup e dados", () => {
+    expect(visibleSettingsCategories("vendedor").map((c) => c.id)).toEqual([
       "aparencia",
       "usuarios",
       "avisos",
     ]);
   });
 
+  test("visualizador vê só Usuários (senha) e Avisos", () => {
+    expect(visibleSettingsCategories("visualizador").map((c) => c.id)).toEqual([
+      "usuarios",
+      "avisos",
+    ]);
+  });
+
   test("categoria padrão é Aparência para qualquer perfil", () => {
-    expect(defaultSettingsCategory(true)).toBe("aparencia");
-    expect(defaultSettingsCategory(false)).toBe("aparencia");
+    expect(defaultSettingsCategory("admin")).toBe("aparencia");
+    expect(defaultSettingsCategory("vendedor")).toBe("aparencia");
+    expect(defaultSettingsCategory("visualizador")).toBe("usuarios");
   });
 
   test("resolve mantém categoria visível e corrige categoria só de admin", () => {
-    expect(resolveSettingsCategory("usuarios", false)).toBe("usuarios");
-    expect(resolveSettingsCategory("backup", true)).toBe("backup");
-    expect(resolveSettingsCategory("backup", false)).toBe("aparencia");
-    expect(resolveSettingsCategory("inexistente", true)).toBe("aparencia");
-    expect(resolveSettingsCategory(undefined, false)).toBe("aparencia");
+    expect(resolveSettingsCategory("usuarios", "vendedor")).toBe("usuarios");
+    expect(resolveSettingsCategory("backup", "admin")).toBe("backup");
+    expect(resolveSettingsCategory("backup", "vendedor")).toBe("aparencia");
+    expect(resolveSettingsCategory("inexistente", "admin")).toBe("aparencia");
+    expect(resolveSettingsCategory(undefined, "visualizador")).toBe("usuarios");
   });
 
   test("ids são únicos e todo item tem rótulo e descrição", () => {

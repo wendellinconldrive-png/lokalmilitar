@@ -178,6 +178,16 @@ export function AuthProvider({ children }) {
     (remember ? localStorage : sessionStorage).setItem("lokal_token", data.access_token);
     (remember ? localStorage : sessionStorage).setItem("lokal_user", JSON.stringify(data.user));
     setUser(data.user);
+    // Aparência/dashboard do servidor valem já neste login, sem recarregar.
+    try {
+      const settings = await api.get("/settings");
+      if (settings.data.background_color) applyBg(settings.data.background_color);
+      if (settings.data.panel_color) applyPanel(settings.data.panel_color);
+      if (settings.data.theme) applyTheme(settings.data.theme);
+      if (settings.data.dashboard_preferences) applyDashboardPreferences(settings.data.dashboard_preferences);
+    } catch {
+      // Mantém as preferências locais se as configurações não carregarem.
+    }
     return data.user;
   };
 
