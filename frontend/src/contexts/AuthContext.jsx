@@ -39,6 +39,9 @@ export function AuthProvider({ children }) {
   const [appearance, setAppearance] = useState(readSavedAppearance);
   const [savedAppearance, setSavedAppearance] = useState(readSavedAppearance);
   const [dashboardPreferences, setDashboardPreferences] = useState(readDashboardPreferences);
+  // Últimas preferências do dashboard salvas no servidor, para a tela de
+  // personalização saber o que está sujo e poder descartar a prévia.
+  const [savedDashboardPreferences, setSavedDashboardPreferences] = useState(readDashboardPreferences);
   const bg = appearance.background_color;
   const panel = appearance.panel_color;
   const theme = appearance.theme;
@@ -80,11 +83,26 @@ export function AuthProvider({ children }) {
     setAppearance(savedAppearance);
   }, [savedAppearance]);
 
-  const applyDashboardPreferences = useCallback((value) => setDashboardPreferences((current) => {
-    const next = mergeDashboardPreferences({ ...current, ...value });
+  // Preferências vindas do servidor ou recém-salvas: viram as vigentes,
+  // as salvas e o cache local. O valor do servidor substitui o local por
+  // inteiro (sem mesclar com a prévia), senão seleção/ordem apagadas em
+  // outro aparelho voltavam ao recarregar.
+  const applyDashboardPreferences = useCallback((value) => {
+    const next = mergeDashboardPreferences(value);
+    setDashboardPreferences(next);
+    setSavedDashboardPreferences(next);
     localStorage.setItem("dashboard_preferences", JSON.stringify(next));
     return next;
-  }), []);
+  }, []);
+  // Prévia da personalização: muda a tela na hora, sem gravar no
+  // navegador nem no servidor. Antes cada clique gravava no
+  // localStorage mesmo sem salvar, então sair sem salvar mantinha a
+  // mudança neste aparelho e o próximo login a revertia.
+  const previewDashboardPreferences = useCallback((value) => {
+    const next = mergeDashboardPreferences(value);
+    setDashboardPreferences(next);
+    return next;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,7 +216,7 @@ export function AuthProvider({ children }) {
     <AuthCtx.Provider value={{
       user, login, logout, publicAccess, enterPublicAccess, bg, applyBg, panel, applyPanel, theme, applyTheme,
       appearance, savedAppearance, previewAppearance, commitAppearance, discardAppearancePreview,
-      dashboardPreferences, applyDashboardPreferences,
+      dashboardPreferences, savedDashboardPreferences, applyDashboardPreferences, previewDashboardPreferences,
     }}>
       {children}
     </AuthCtx.Provider>

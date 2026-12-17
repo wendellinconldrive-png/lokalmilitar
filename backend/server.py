@@ -3975,6 +3975,10 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
     appearance_fields = {"background_color", "panel_color", "theme", "dashboard_preferences"}
     allowed_fields = (set(Settings.model_fields) - {"id"}) | appearance_fields
     payload = {key: value for key, value in payload.items() if key in allowed_fields}
+    if user.get("role") == "visualizador" and set(payload) & appearance_fields:
+        # Aparência e balões do dashboard são do sistema inteiro e a tela
+        # nem mostra a categoria para visualizador; pela API também não.
+        raise HTTPException(403, "Somente administradores e vendedores podem alterar a aparência")
     if user.get("role") != "admin":
         unauthorized = set(payload) - appearance_fields
         if unauthorized:
@@ -4030,23 +4034,80 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
             **normalized_theme,
         }
     if "dashboard_preferences" in payload:
+        # Seleção e ordem dos balões: só chaves conhecidas e tipos que a
+        # tela sabe aplicar. Antes qualquer valor era gravado cru (ordem
+        # duplicada, visibilidade não booleana, posição fora da grade) e
+        # a tela ignorava ou quebrava a ordem ao recarregar.
         preferences = payload["dashboard_preferences"]
         if not isinstance(preferences, dict):
             raise HTTPException(400, "Preferências do dashboard inválidas")
-        colors = preferences.get("colors")
-        if colors is not None:
+        invalid = HTTPException(400, "Preferências do dashboard inválidas")
+        normalized = {}
+        if "visibility" in preferences:
+            visibility = preferences["visibility"]
+            if not isinstance(visibility, dict) or any(
+                not isinstance(key, str) or not isinstance(value, bool)
+                for key, value in visibility.items()
+            ):
+                raise invalid
+            normalized["visibility"] = visibility
+        if "order" in preferences:
+            order = preferences["order"]
+            if not isinstance(order, list) or len(order) > 200 or any(
+                not isinstance(item, str) or not item or len(item) > 200
+                for item in order
+            ):
+                raise invalid
+            normalized["order"] = list(dict.fromkeys(order))
+        if "grid_positions" in preferences:
+            positions = preferences["grid_positions"]
+            if not isinstance(positions, dict):
+                raise invalid
+            normalized_positions = {}
+            for key, position in positions.items():
+                if not isinstance(key, str) or not isinstance(position, dict):
+                    raise invalid
+                row, column = position.get("row"), position.get("column")
+                if (
+                    isinstance(row, bool) or not isinstance(row, int) or not 1 <= row <= 200
+                    or isinstance(column, bool) or not isinstance(column, int) or not 1 <= column <= 4
+                ):
+                    raise invalid
+                normalized_positions[key] = {"row": row, "column": column}
+            normalized["grid_positions"] = normalized_positions
+        for key in ("card_text_customized", "show_announcements"):
+            if key in preferences:
+                if not isinstance(preferences[key], bool):
+                    raise invalid
+                normalized[key] = preferences[key]
+        if "chart_type" in preferences:
+            if preferences["chart_type"] not in ("linha", "barras"):
+                raise invalid
+            normalized["chart_type"] = preferences["chart_type"]
+        if "chart_days" in preferences:
+            if preferences["chart_days"] not in (7, 14, 30):
+                raise invalid
+            normalized["chart_days"] = preferences["chart_days"]
+        if "colors" in preferences:
+            colors = preferences["colors"]
             if not isinstance(colors, dict):
-                raise HTTPException(400, "Preferências do dashboard inválidas")
+                raise invalid
             card_text = colors.get("card_text")
             if card_text is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(card_text)):
                 raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
             # Só o texto dos cartões é cor própria do dashboard; as demais
             # cores vêm da Aparência e não ficam gravadas em duplicidade.
-            preferences = {
-                **preferences,
-                "colors": {"card_text": str(card_text).upper()} if card_text else {},
-            }
-            payload["dashboard_preferences"] = preferences
+            normalized["colors"] = {"card_text": str(card_text).upper()} if card_text else {}
+        # Preferência parcial mescla com a vigente em vez de apagar o
+        # resto da seleção/ordem.
+        current = await db.settings.find_one(
+            {"id": "singleton"}, {"_id": 0, "dashboard_preferences": 1}
+        )
+        current_preferences = (current or {}).get("dashboard_preferences")
+        payload["dashboard_preferences"] = {
+            **(current_preferences if isinstance(current_preferences, dict) else {}),
+            **normalized,
+        }
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):

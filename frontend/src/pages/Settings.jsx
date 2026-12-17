@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { enablePushNotifications as enableBrowserPushNotifications } from "@/lib/pushNotifications";
 import { useAuth } from "@/contexts/AuthContext";
@@ -32,9 +32,13 @@ import {
 } from "@/lib/localBackups";
 import {
   DASHBOARD_KPIS,
-  DEFAULT_DASHBOARD_PREFERENCES,
+  dashboardItemIds,
   getDashboardGridPositions,
   mergeDashboardPreferences,
+  moveDashboardItem,
+  resetDashboardPreferences,
+  resolveDashboardOrder,
+  setDashboardGridPosition,
 } from "@/pages/dashboardPreferences";
 
 const COLORS = [
@@ -58,7 +62,6 @@ const Swatches = ({ colors, current, onPick, prefix }) => (
     ))}
   </div>
 );
-const dashboardItemId = (category) => `category:${category}`;
 const CATEGORY_ICONS = {
   aparencia: Palette,
   empresa: Building2,
@@ -66,11 +69,13 @@ const CATEGORY_ICONS = {
   avisos: Bell,
   backup: DatabaseBackup,
 };
-const dashboardItemLabel = (id, categories) => {
+const dashboardItemLabel = (id) => {
   if (id.startsWith("category:")) return `Estoque: ${id.slice("category:".length)}`;
   if (id === "chart") return "Gráfico de vendas";
   return DASHBOARD_KPIS.find((item) => item.id === id)?.label || id;
 };
+const sameDashboardPreferences = (first, second) =>
+  JSON.stringify(mergeDashboardPreferences(first)) === JSON.stringify(mergeDashboardPreferences(second));
 
 const ColorField = ({ label, value, onChange, testId }) => (
   <label className="flex items-center gap-3">
@@ -205,81 +210,53 @@ function AppearanceSection({ appearance, savedAppearance, previewAppearance, onS
   );
 }
 
-function DashboardSection({ categories, initialPreferences, onSave, onChange, saving }) {
-  const [preferences, setPreferences] = useState(initialPreferences);
-  const itemIds = [
-    ...categories.map((category) => dashboardItemId(category.name)),
-    ...DASHBOARD_KPIS.map(({ id }) => id),
-    "chart",
-  ];
-  const order = [
-    ...preferences.order.filter((id) => itemIds.includes(id)),
-    ...itemIds.filter((id) => !preferences.order.includes(id)),
-  ];
+function DashboardSection({ categoryNames, savedPreferences, onSave, onChange, saving }) {
+  const [preferences, setPreferences] = useState(() => mergeDashboardPreferences(savedPreferences));
+  const itemIds = dashboardItemIds(categoryNames);
+  const order = resolveDashboardOrder(preferences.order, itemIds);
   const positionableItemIds = itemIds.filter((id) => id !== "chart");
   const gridPositions = getDashboardGridPositions(order, positionableItemIds, preferences.grid_positions);
+  const dirty = !sameDashboardPreferences(preferences, savedPreferences);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
+  // Configuração que chega do servidor (login/recarregar) entra na tela,
+  // mas não apaga edição em andamento se a resposta atrasar.
   useEffect(() => {
-    setPreferences(mergeDashboardPreferences(initialPreferences));
-  }, [initialPreferences]);
+    if (!dirtyRef.current) setPreferences(mergeDashboardPreferences(savedPreferences));
+  }, [savedPreferences]);
 
-  const update = (patch) => {
-    const next = mergeDashboardPreferences({ ...preferences, ...patch });
-    setPreferences(next);
-    onChange(next);
+  const update = (next) => {
+    const merged = mergeDashboardPreferences(next);
+    setPreferences(merged);
+    onChange(merged);
   };
-  const move = (id, offset) => {
-    const index = order.indexOf(id);
-    const target = index + offset;
-    if (target < 0 || target >= order.length) return;
-    const next = [...order];
-    [next[index], next[target]] = [next[target], next[index]];
-    const nextGridPositions = { ...gridPositions };
-    if (id !== "chart" && next[target] !== "chart") {
-      [nextGridPositions[id], nextGridPositions[next[target]]] = [nextGridPositions[next[target]], nextGridPositions[id]];
-    }
-    update({ order: next, grid_positions: nextGridPositions });
-  };
-  const moveToGridPosition = (id, field, value) => {
-    const current = gridPositions[id];
-    const target = { ...current, [field]: Number(value) };
-    const occupant = Object.entries(gridPositions).find(([otherId, position]) =>
-      otherId !== id && position.row === target.row && position.column === target.column,
-    )?.[0];
-    const nextGridPositions = { ...gridPositions, [id]: target };
-    if (occupant) nextGridPositions[occupant] = current;
-    const nextOrder = [...order].sort((firstId, secondId) => {
-      if (firstId === "chart") return 1;
-      if (secondId === "chart") return -1;
-      const first = nextGridPositions[firstId];
-      const second = nextGridPositions[secondId];
-      return first.row - second.row || first.column - second.column;
-    });
-    update({ order: nextOrder, grid_positions: nextGridPositions });
-  };
+  const patch = (values) => update({ ...preferences, ...values });
+  const discard = () => update(savedPreferences);
 
   return (
     <section className="lokal-panel p-4 space-y-4" data-testid="dashboard-customization">
       <div>
         <h2 className="lokal-stencil text-sm mb-1">Personalizar dashboard</h2>
-        <p className="text-xs text-neutral-500">Escolha os cartões visíveis, organize a posição na grade e ajuste o gráfico. Em telas menores, a posição se adapta à largura disponível.</p>
+        <p className="text-xs text-neutral-500">Marque os balões que aparecem e ponha na ordem que você quer com as setas ou pela linha e coluna da grade do PC (4 colunas). A lista abaixo é a ordem do dashboard no celular e no PC; as mudanças são prévia até salvar.</p>
       </div>
 
       <div>
         <h3 className="font-head text-xs mb-2">Cartões e ordem</h3>
-        <div className="grid md:grid-cols-2 gap-x-4">
+        <div className="max-w-3xl">
           {order.map((id, index) => (
             <div key={id} className="flex flex-wrap items-center gap-2 border-b py-2">
               <input
                 type="checkbox"
                 checked={preferences.visibility[id] !== false}
-                onChange={(event) => update({
+                className="w-5 h-5 shrink-0"
+                onChange={(event) => patch({
                   visibility: { ...preferences.visibility, [id]: event.target.checked },
                 })}
-                aria-label={`Mostrar ${dashboardItemLabel(id, categories)}`}
+                aria-label={`Mostrar ${dashboardItemLabel(id)}`}
                 data-testid={`dashboard-visible-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
               />
-              <span className="flex-1 text-sm">{dashboardItemLabel(id, categories)}</span>
+              <span className="flex-1 text-sm">{dashboardItemLabel(id)}</span>
               {id !== "chart" && (
                 <>
                   <label className="text-xs">
@@ -287,8 +264,8 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                     <select
                       className="lm-input ml-1 w-16 px-1 py-1"
                       value={gridPositions[id].row}
-                      onChange={(event) => moveToGridPosition(id, "row", event.target.value)}
-                      aria-label={`Linha de ${dashboardItemLabel(id, categories)}`}
+                      onChange={(event) => update(setDashboardGridPosition(preferences, itemIds, id, "row", event.target.value))}
+                      aria-label={`Linha de ${dashboardItemLabel(id)}`}
                       data-testid={`dashboard-row-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
                     >
                       {Array.from({ length: positionableItemIds.length }, (_, row) => row + 1).map((row) => (
@@ -301,8 +278,8 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                     <select
                       className="lm-input ml-1 w-16 px-1 py-1"
                       value={gridPositions[id].column}
-                      onChange={(event) => moveToGridPosition(id, "column", event.target.value)}
-                      aria-label={`Coluna de ${dashboardItemLabel(id, categories)}`}
+                      onChange={(event) => update(setDashboardGridPosition(preferences, itemIds, id, "column", event.target.value))}
+                      aria-label={`Coluna de ${dashboardItemLabel(id)}`}
                       data-testid={`dashboard-column-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
                     >
                       {[1, 2, 3, 4].map((column) => <option key={column} value={column}>{column}</option>)}
@@ -310,8 +287,8 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
                   </label>
                 </>
               )}
-              <button className="lm-btn lm-btn-outline px-2 py-1" onClick={() => move(id, -1)} disabled={index === 0} aria-label={`Mover ${dashboardItemLabel(id, categories)} para cima`}>↑</button>
-              <button className="lm-btn lm-btn-outline px-2 py-1" onClick={() => move(id, 1)} disabled={index === order.length - 1} aria-label={`Mover ${dashboardItemLabel(id, categories)} para baixo`}>↓</button>
+              <button type="button" className="lm-btn lm-btn-outline min-w-[44px] min-h-[44px] justify-center px-2 py-1" onClick={() => update(moveDashboardItem(preferences, itemIds, id, -1))} disabled={index === 0} aria-label={`Mover ${dashboardItemLabel(id)} para cima`} data-testid={`dashboard-up-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}>↑</button>
+              <button type="button" className="lm-btn lm-btn-outline min-w-[44px] min-h-[44px] justify-center px-2 py-1" onClick={() => update(moveDashboardItem(preferences, itemIds, id, 1))} disabled={index === order.length - 1} aria-label={`Mover ${dashboardItemLabel(id)} para baixo`} data-testid={`dashboard-down-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}>↓</button>
             </div>
           ))}
         </div>
@@ -322,7 +299,7 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
           <input
             type="checkbox"
             checked={preferences.card_text_customized}
-            onChange={(event) => update({ card_text_customized: event.target.checked })}
+            onChange={(event) => patch({ card_text_customized: event.target.checked })}
             data-testid="dashboard-card-text-customized"
           />
           Cor própria para o texto dos cartões do Dashboard
@@ -332,7 +309,7 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
             <input
               type="color"
               value={normalizeHexColor(preferences.colors.card_text, "#222222").toLowerCase()}
-              onChange={(event) => update({
+              onChange={(event) => patch({
                 colors: { ...preferences.colors, card_text: event.target.value },
               })}
               className="w-12 h-10 border rounded cursor-pointer"
@@ -350,34 +327,39 @@ function DashboardSection({ categories, initialPreferences, onSave, onChange, sa
         <input
           type="checkbox"
           checked={preferences.show_announcements}
-          onChange={(event) => update({ show_announcements: event.target.checked })}
+          onChange={(event) => patch({ show_announcements: event.target.checked })}
           data-testid="dashboard-announcements-visible"
         />
-        Mostrar o quadro de avisos quando o gráfico estiver oculto
+        Mostrar o quadro de avisos
       </label>
 
       <div className="grid md:grid-cols-2 gap-3">
         <label className="text-sm">Tipo de gráfico
-          <select className="lm-input mt-1" value={preferences.chart_type} onChange={(event) => update({ chart_type: event.target.value })} data-testid="dashboard-chart-type">
+          <select className="lm-input mt-1" value={preferences.chart_type} onChange={(event) => patch({ chart_type: event.target.value })} data-testid="dashboard-chart-type">
             <option value="linha">Linha</option>
             <option value="barras">Barras</option>
           </select>
         </label>
         <label className="text-sm">Período do gráfico
-          <select className="lm-input mt-1" value={preferences.chart_days} onChange={(event) => update({ chart_days: Number(event.target.value) })} data-testid="dashboard-chart-days">
+          <select className="lm-input mt-1" value={preferences.chart_days} onChange={(event) => patch({ chart_days: Number(event.target.value) })} data-testid="dashboard-chart-days">
             {[7, 14, 30].map((days) => <option key={days} value={days}>Últimos {days} dias</option>)}
           </select>
         </label>
       </div>
 
-      <div className="flex gap-2">
-        <button className="lm-btn lm-btn-olive" onClick={() => onSave(preferences)} disabled={saving} data-testid="dashboard-save">
+      {dirty && (
+        <p className="text-xs" data-testid="dashboard-dirty">
+          Alterações do dashboard ainda não salvas.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button className="lm-btn lm-btn-olive" onClick={() => onSave(preferences)} disabled={saving || !dirty} data-testid="dashboard-save">
           {saving ? "Salvando..." : "Salvar dashboard"}
         </button>
-        <button className="lm-btn lm-btn-outline" onClick={() => update({
-          ...DEFAULT_DASHBOARD_PREFERENCES,
-          order: itemIds,
-        })} data-testid="dashboard-reset">Restaurar padrão</button>
+        <button className="lm-btn lm-btn-outline" onClick={discard} disabled={!dirty} data-testid="dashboard-discard">
+          Descartar alterações
+        </button>
+        <button className="lm-btn lm-btn-outline" onClick={() => update(resetDashboardPreferences(preferences, itemIds))} data-testid="dashboard-reset">Restaurar padrão</button>
       </div>
     </section>
   );
@@ -389,12 +371,14 @@ const STORE_FIELDS = [
 ];
 
 export default function Settings() {
-  const { user, logout, appearance, savedAppearance, previewAppearance, commitAppearance, discardAppearancePreview, dashboardPreferences, applyDashboardPreferences } = useAuth();
+  const { user, logout, appearance, savedAppearance, previewAppearance, commitAppearance, discardAppearancePreview, savedDashboardPreferences, applyDashboardPreferences, previewDashboardPreferences } = useAuth();
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const [s, setS] = useState(null);
   const [users, setUsers] = useState([]);
   const [vendors, setVendors] = useState([]);
-  const [categories, setCategories] = useState([]);
+  // Nomes dos balões de categoria que o Dashboard realmente mostra
+  // (totals_by_cat), não todas as categorias cadastradas.
+  const [dashboardCategoryNames, setDashboardCategoryNames] = useState([]);
   const [nu, setNu] = useState({ name: "", email: "", password: "", role: "visualizador", vendor_id: "" });
   const [userEdits, setUserEdits] = useState({});
   const [passwordChange, setPasswordChange] = useState({ current_password: "", new_password: "" });
@@ -473,7 +457,11 @@ export default function Settings() {
         window.history.replaceState({}, "", window.location.pathname);
       }
     }
-    api.get("/categories").then((r) => setCategories(r.data)).catch(() => {});
+    if (user?.role === "admin" || user?.role === "vendedor") {
+      api.get("/dashboard", { params: { days: 7 } })
+        .then((r) => setDashboardCategoryNames(Object.keys(r.data.totals_by_cat || {})))
+        .catch((error) => toast.error(error.response?.data?.detail || "Não foi possível carregar os balões do dashboard"));
+    }
     if (isAdmin) {
       loadUsers();
       api.get("/vendors").then((response) => setVendors(response.data)).catch((error) => {
@@ -488,7 +476,7 @@ export default function Settings() {
         toast.error(error.response?.data?.detail || "Não foi possível carregar a numeração dos pedidos");
       });
     }
-  }, [applyDashboardPreferences, isAdmin]);
+  }, [applyDashboardPreferences, isAdmin, user?.role]);
 
   const connectGoogleCalendar = async () => {
     try {
@@ -728,16 +716,19 @@ export default function Settings() {
   });
   const saveDashboard = (preferences) => withSubmitLock("save-dashboard", async () => {
     try {
-      await api.put("/settings", { dashboard_preferences: preferences });
-      applyDashboardPreferences(preferences);
+      const { data } = await api.put("/settings", { dashboard_preferences: preferences });
+      // Vale o que o servidor gravou (normalizado), não a prévia local.
+      applyDashboardPreferences(data.dashboard_preferences || preferences);
       toast.success("Dashboard salvo");
-    } catch {
-      toast.error("Não foi possível salvar o dashboard");
+    } catch (error) {
+      previewDashboardPreferences(savedDashboardPreferences);
+      toast.error(error.response?.data?.detail || "Não foi possível salvar o dashboard");
     }
   });
   const resetAppearance = () => withSubmitLock("reset-appearance", async () => {
+    // Só desliga a cor própria; prévia não salva dos balões não entra.
     const dashboard = mergeDashboardPreferences({
-      ...dashboardPreferences,
+      ...savedDashboardPreferences,
       card_text_customized: false,
     });
     try {
@@ -746,7 +737,7 @@ export default function Settings() {
         dashboard_preferences: dashboard,
       });
       commitAppearance(data);
-      applyDashboardPreferences(dashboard);
+      applyDashboardPreferences(data.dashboard_preferences || dashboard);
       toast.success("Aparência padrão restaurada");
     } catch {
       discardAppearancePreview();
@@ -875,9 +866,9 @@ export default function Settings() {
         resetting={isPending("reset-appearance")}
       />
       <DashboardSection
-        categories={categories}
-        initialPreferences={dashboardPreferences}
-        onChange={applyDashboardPreferences}
+        categoryNames={dashboardCategoryNames}
+        savedPreferences={savedDashboardPreferences}
+        onChange={previewDashboardPreferences}
         onSave={saveDashboard}
         saving={isPending("save-dashboard")}
       />
