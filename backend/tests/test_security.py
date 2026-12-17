@@ -250,3 +250,41 @@ def test_settings_rejects_invalid_types(monkeypatch):
         update_settings({"background_color": "#F5F0E6", "theme": {"font_head": "Oswald"}}, request, admin)
     )
     assert result["background_color"] == "#F5F0E6"
+
+
+def test_settings_theme_single_source_of_truth(monkeypatch):
+    settings = FakeCollection({"id": "singleton"})
+    audit = FakeCollection()
+    monkeypatch.setattr(server, "db", SimpleNamespace(settings=settings, audit_logs=audit))
+    admin = {"id": "admin-1", "email": "admin@example.com", "role": "admin"}
+    request = fake_request(method="PUT", path="/api/settings")
+
+    for payload in (
+        {"theme": {"primary_color": "verde"}},
+        {"theme": {"font_head": "Comic Sans"}},
+        {"theme": {"card_header_metallic": "sim"}},
+        {"dashboard_preferences": {"colors": {"card_text": "azul"}}},
+    ):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(update_settings(payload, request, admin))
+        assert error.value.status_code == 400
+
+    result = asyncio.run(
+        update_settings(
+            {
+                "background_color": "#e6f0ff",
+                "panel_color": "#ede4d0",
+                "theme": {"primary_color": "#123456", "chip_color": "#abcdef", "unknown_color": "#000000"},
+                "dashboard_preferences": {
+                    "card_text_customized": True,
+                    "colors": {"card_text": "#123456", "background": "#000000", "chart_line": "#111111"},
+                },
+            },
+            request,
+            admin,
+        )
+    )
+    assert result["background_color"] == "#E6F0FF"
+    assert result["panel_color"] == "#EDE4D0"
+    assert result["theme"] == {"primary_color": "#123456", "chip_color": "#ABCDEF"}
+    assert result["dashboard_preferences"]["colors"] == {"card_text": "#123456"}

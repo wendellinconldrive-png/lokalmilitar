@@ -905,7 +905,7 @@ class Settings(BaseModel):
     address: str = DEFAULT_DEPOT_ADDRESS
     pix_key: str = ""
     fuel_prices: dict = Field(default_factory=lambda: DEFAULT_FUEL_PRICES.copy())
-    background_color: str = "#F5F5F5"
+    background_color: str = "#F5F0E6"
     print_header_html: str = ""
     print_footer_text: str = "Obrigado pela preferência! - Lokal Militar"
 
@@ -3987,17 +3987,66 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
         if not isinstance(payload[field], str) or len(payload[field]) > 500:
             raise HTTPException(400, f"Campo inválido: {field}")
     for field in ("background_color", "panel_color"):
-        if field in payload and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
-            raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+        if field in payload:
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(payload[field])):
+                raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+            payload[field] = str(payload[field]).upper()
     if "theme" in payload:
+        # Uma fonte da verdade por cor: só chaves conhecidas, cores em
+        # #RRGGBB e fontes da lista que a tela oferece. Chave desconhecida
+        # é descartada; valor inválido é recusado em vez de gravado cru.
         theme = payload["theme"]
-        if not isinstance(theme, dict) or any(
-            not isinstance(value, (str, bool)) or (isinstance(value, str) and len(value) > 100)
-            for value in theme.values()
-        ):
+        if not isinstance(theme, dict):
             raise HTTPException(400, "Tema inválido")
-    if "dashboard_preferences" in payload and not isinstance(payload["dashboard_preferences"], dict):
-        raise HTTPException(400, "Preferências do dashboard inválidas")
+        theme_color_keys = {
+            "title_color", "text_color", "muted_text_color", "border_color",
+            "input_bg", "input_text", "primary_color", "button_text",
+            "accent_color", "chip_color", "card_header_bg", "card_header_text",
+            "sidebar_color", "sidebar_text", "card_header_gradient_start",
+            "card_header_gradient_middle", "card_header_gradient_end",
+        }
+        theme_fonts = {
+            "font_head": {"Oswald", "Bebas Neue", "Barlow Condensed", "Teko", "Black Ops One", "Saira Stencil One", "Rajdhani", "Roboto Condensed", "Archivo"},
+            "font_body": {"Barlow", "IBM Plex Sans", "Source Sans 3", "Nunito Sans", "Roboto Condensed", "Archivo", "Rajdhani"},
+        }
+        normalized_theme = {}
+        for key, value in theme.items():
+            if key in theme_color_keys:
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(value)):
+                    raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+                normalized_theme[key] = str(value).upper()
+            elif key in theme_fonts:
+                if value not in theme_fonts[key]:
+                    raise HTTPException(400, "Fonte inválida")
+                normalized_theme[key] = value
+            elif key == "card_header_metallic":
+                if not isinstance(value, bool):
+                    raise HTTPException(400, "Tema inválido")
+                normalized_theme[key] = value
+        # Tema parcial mescla com o vigente em vez de apagar as demais cores.
+        current = await db.settings.find_one({"id": "singleton"}, {"_id": 0, "theme": 1})
+        payload["theme"] = {
+            **((current or {}).get("theme") or {}),
+            **normalized_theme,
+        }
+    if "dashboard_preferences" in payload:
+        preferences = payload["dashboard_preferences"]
+        if not isinstance(preferences, dict):
+            raise HTTPException(400, "Preferências do dashboard inválidas")
+        colors = preferences.get("colors")
+        if colors is not None:
+            if not isinstance(colors, dict):
+                raise HTTPException(400, "Preferências do dashboard inválidas")
+            card_text = colors.get("card_text")
+            if card_text is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(card_text)):
+                raise HTTPException(400, "Cor inválida; use o formato #RRGGBB")
+            # Só o texto dos cartões é cor própria do dashboard; as demais
+            # cores vêm da Aparência e não ficam gravadas em duplicidade.
+            preferences = {
+                **preferences,
+                "colors": {"card_text": str(card_text).upper()} if card_text else {},
+            }
+            payload["dashboard_preferences"] = preferences
     if "fuel_prices" in payload:
         prices = payload["fuel_prices"]
         if not isinstance(prices, dict) or any(fuel not in FUEL_TYPES for fuel in prices):

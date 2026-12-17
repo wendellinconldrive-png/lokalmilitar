@@ -31,3 +31,14 @@ describe("getVisibleDashboardGridPositions", () => {
     });
   });
 });
+
+describe("dashboard colors single source", () => {
+  it("keeps only the card text override and drops ignored stored colors", () => {
+    const merged = mergeDashboardPreferences({
+      card_text_customized: true,
+      colors: { card_text: "#123456", background: "#000000", chart_line: "#111111" },
+    });
+    expect(merged.colors).toEqual({ card_text: "#123456" });
+    expect(mergeDashboardPreferences({}).colors).toEqual({ card_text: "#222222" });
+  });
+});

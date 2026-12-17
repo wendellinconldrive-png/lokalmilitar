@@ -8,14 +8,12 @@ export const DASHBOARD_KPIS = [
   { id: "maintenance", label: "Manutenção veículo" },
 ];
 
+// As cores do dashboard vêm da Aparência (fundo, cartões, contornos,
+// botões e destaques). A única cor própria é o texto dos cartões, e só
+// quando card_text_customized está ligado; as demais cores que ficavam
+// gravadas aqui eram ignoradas pela tela e foram removidas.
 export const DASHBOARD_COLORS = {
-  background: "#F5F0E6",
-  card_background: "#FBF9F4",
   card_text: "#222222",
-  card_border: "#D9D2C3",
-  chart_line: "#4B5320",
-  chart_accent: "#B8860B",
-  chart_grid: "#E6DFCF",
 };
 
 export const DEFAULT_DASHBOARD_PREFERENCES = {
@@ -51,7 +49,7 @@ export function mergeDashboardPreferences(value) {
     chart_type: value.chart_type === "barras" ? "barras" : "linha",
     chart_days: [7, 14, 30].includes(value.chart_days) ? value.chart_days : 7,
     show_announcements: value.show_announcements !== false,
-    colors: { ...DASHBOARD_COLORS, ...value.colors },
+    colors: { card_text: value.colors?.card_text || DASHBOARD_COLORS.card_text },
   };
 }
 
