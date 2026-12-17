@@ -51,6 +51,14 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from bson import ObjectId, json_util
 from gridfs.errors import NoFile
 from pywebpush import WebPushException, webpush
+from push_notifications import (
+    NOTIFICATION_TYPES,
+    build_scheduled_notifications,
+    normalize_preferences,
+    order_fulfilled_notification,
+    preference_allows,
+    stock_entry_notification,
+)
 from google_calendar import (
     build_calendar_events,
     build_due_notifications,
@@ -2582,6 +2590,7 @@ async def create_stock(
     saved = await db.stock_movements.find_one(
         {"id": movement["id"]}, _MOVEMENT_INTERNAL_FIELDS
     )
+    _notify_occurrence(stock_entry_notification(saved or {}), actor_id=user["id"])
     return saved
 
 @api.post("/stock_movements/reconcile")
@@ -3725,6 +3734,8 @@ async def _update_order(oid: str, payload: dict, user: dict, allow_fulfillment: 
         if original_order and original_order.get("type") == "VENDA":
             await _record_commission(original_order)
     doc.pop("idempotency_key", None)
+    if not _order_is_fulfilled(old) and _order_is_fulfilled(doc):
+        _notify_occurrence(order_fulfilled_notification(doc), actor_id=user["id"])
     return doc
 
 @api.put("/orders/{oid}")
@@ -4299,18 +4310,72 @@ async def google_calendar_disconnect(user: dict = Depends(require_admin)):
     )
     return {"disconnected": True}
 
+async def _push_preferences(user_id):
+    document = await db.push_preferences.find_one({"_id": user_id}, {"_id": 0})
+    return normalize_preferences((document or {}).get("preferences"))
+
+
 @api.get("/notifications/push/status")
 async def push_notification_status(
     endpoint: Optional[str] = Query(default=None, max_length=2048),
     user: dict = Depends(get_current_user),
 ):
     subscription_id = hashlib.sha256(endpoint.encode()).hexdigest() if endpoint else None
+    missing = push_configuration_missing()
     return {
-        "configured": not push_configuration_missing(),
+        "configured": not missing,
+        # Só os nomes das variáveis pendentes, nunca os valores.
+        "missing_configuration": missing,
         "subscribed": bool(subscription_id and await db.push_subscriptions.find_one({
             "_id": subscription_id, "user_id": user["id"],
         })),
+        "subscriptions": await db.push_subscriptions.count_documents({"user_id": user["id"]}),
+        "preferences": await _push_preferences(user["id"]),
+        "types": [
+            {"id": event_type, **details}
+            for event_type, details in NOTIFICATION_TYPES.items()
+        ],
     }
+
+
+@api.put("/notifications/push/preferences")
+async def update_push_preferences(payload: dict, user: dict = Depends(get_current_user)):
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Informe as preferências de notificação")
+    unknown = set(payload) - set(NOTIFICATION_TYPES)
+    if unknown:
+        raise HTTPException(400, f"Tipo de notificação desconhecido: {', '.join(sorted(unknown))}")
+    if any(not isinstance(value, bool) for value in payload.values()):
+        raise HTTPException(400, "Cada preferência deve ser ligada ou desligada")
+    preferences = normalize_preferences({**await _push_preferences(user["id"]), **payload})
+    await db.push_preferences.update_one(
+        {"_id": user["id"]},
+        {"$set": {"preferences": preferences, "updated_at": now_iso()}},
+        upsert=True,
+    )
+    return {"preferences": preferences}
+
+
+@api.post("/notifications/push/test")
+async def test_push_notification(user: dict = Depends(get_current_user)):
+    if push_configuration_missing():
+        raise HTTPException(503, "Notificações push não configuradas no servidor")
+    if not await db.push_subscriptions.count_documents({"user_id": user["id"]}):
+        raise HTTPException(400, "Ative as notificações neste navegador antes de testar")
+    sent = await _send_push_notifications(
+        [{
+            "id": f"test:{user['id']}:{int(datetime.now(timezone.utc).timestamp() // 60)}",
+            "type": "test",
+            "title": "LOKAL MILITAR",
+            "body": "Notificação de teste: os avisos estão funcionando neste aparelho.",
+            "url": "/configuracoes",
+        }],
+        only_user_id=user["id"],
+        ignore_preferences=True,
+    )
+    if not sent:
+        raise HTTPException(502, "O serviço de push não aceitou o teste; reative as notificações neste navegador")
+    return {"sent": sent}
 
 @api.get("/notifications/push/public-key")
 async def push_notification_public_key(user: dict = Depends(get_current_user)):
@@ -5195,30 +5260,52 @@ app.add_middleware(
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("lokal")
 
-async def _send_due_push_notifications():
-    if push_configuration_missing():
+_push_tasks = set()
+
+
+def _notify_occurrence(notification, actor_id=None):
+    """Dispara o aviso de uma ocorrência sem travar nem derrubar a operação.
+
+    Quem fez a ação não recebe o próprio aviso; os demais aparelhos com o
+    tipo ligado nas preferências recebem. Falha de push nunca desfaz a
+    operação que gerou a ocorrência.
+    """
+    if not notification or push_configuration_missing():
         return
-    local_now = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    if local_now.hour < 9:
+    try:
+        task = asyncio.create_task(
+            _send_push_notifications([notification], exclude_user_id=actor_id)
+        )
+    except RuntimeError:
         return
-    today = local_now.date()
-    dashboard_events = await db.dashboard_events.find({}, {"_id": 0}).to_list(5000)
-    maintenance = await db.expenses.find(
-        {"type": "MANUTENCAO"}, {"_id": 0}
-    ).to_list(5000)
-    pending_orders = await db.orders.find(
-        {"status": {"$nin": ["Entregue", "Retirado", "Cancelado"]}},
-        {"_id": 0},
-    ).to_list(5000)
-    notifications = build_due_notifications(
-        dashboard_events, maintenance, pending_orders, today
-    )
-    subscriptions = await db.push_subscriptions.find({}).to_list(10000)
+    _push_tasks.add(task)
+    task.add_done_callback(_push_tasks.discard)
+
+
+async def _send_push_notifications(
+    notifications, exclude_user_id=None, only_user_id=None, ignore_preferences=False
+):
+    """Envia com dedupe por aparelho+evento e preferência por usuário."""
+    if push_configuration_missing() or not notifications:
+        return 0
+    query = {"user_id": only_user_id} if only_user_id else {}
+    subscriptions = await db.push_subscriptions.find(query).to_list(10000)
+    preferences_by_user = {}
+    sent = 0
     for subscription_document in subscriptions:
+        owner_id = subscription_document.get("user_id")
+        if exclude_user_id and owner_id == exclude_user_id:
+            continue
+        if owner_id not in preferences_by_user:
+            preferences_by_user[owner_id] = await _push_preferences(owner_id)
         subscription = subscription_document["subscription"]
         subscription_id = subscription_document["_id"]
         claims = {"sub": os.environ["WEB_PUSH_VAPID_SUBJECT"]}
         for notification in notifications:
+            if not ignore_preferences and not preference_allows(
+                preferences_by_user[owner_id], notification.get("type")
+            ):
+                continue
             delivery_id = hashlib.sha256(
                 f"{subscription_id}:{notification['id']}".encode()
             ).hexdigest()
@@ -5249,6 +5336,8 @@ async def _send_due_push_notifications():
                         "title": notification["title"],
                         "body": notification["body"],
                         "url": notification["url"],
+                        "type": notification.get("type"),
+                        "tag": notification["id"],
                     }),
                     vapid_private_key=os.environ["WEB_PUSH_VAPID_PRIVATE_KEY"],
                     vapid_claims=claims,
@@ -5258,18 +5347,45 @@ async def _send_due_push_notifications():
                     {"_id": delivery_id},
                     {"$set": {"status": "sent", "sent_at": datetime.now(timezone.utc)}},
                 )
+                sent += 1
             except WebPushException as error:
                 response = getattr(error, "response", None)
                 status_code = getattr(response, "status_code", None)
                 if status_code in (404, 410):
+                    # Assinatura morta (app desinstalado/permissão revogada):
+                    # remove para não tentar de novo a cada ocorrência.
                     await db.push_subscriptions.delete_one({"_id": subscription_id})
                     await db.push_notification_deliveries.delete_one({"_id": delivery_id})
-                else:
-                    await db.push_notification_deliveries.delete_one({"_id": delivery_id})
-                    logger.error("Falha ao enviar notificação push (HTTP %s)", status_code, exc_info=error)
+                    break
+                await db.push_notification_deliveries.delete_one({"_id": delivery_id})
+                logger.error("Falha ao enviar notificação push (HTTP %s)", status_code, exc_info=error)
             except (RequestException, ValueError) as error:
                 await db.push_notification_deliveries.delete_one({"_id": delivery_id})
                 logger.error("Falha ao enviar notificação push: %s", error)
+    return sent
+
+
+async def _send_due_push_notifications():
+    if push_configuration_missing():
+        return
+    local_now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    # Resumo/agendados só em horário comercial; ocorrência imediata
+    # (entregue/retirado/estoque) não passa por aqui.
+    if local_now.hour < 9 or local_now.hour >= 19:
+        return
+    today = local_now.date()
+    dashboard_events = await db.dashboard_events.find({}, {"_id": 0}).to_list(5000)
+    expenses = await db.expenses.find(
+        {"type": {"$in": ["MANUTENCAO", "VIAGEM"]}}, {"_id": 0}
+    ).to_list(5000)
+    orders = await db.orders.find(
+        {"status": {"$nin": ["Entregue", "Retirado", "Cancelado"]}},
+        {"_id": 0},
+    ).to_list(5000)
+    notifications = build_due_notifications(dashboard_events, expenses, orders, today)
+    notifications += build_scheduled_notifications(orders, expenses, today)
+    await _send_push_notifications(notifications)
+
 
 async def _integration_background_worker():
     while True:

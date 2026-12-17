@@ -21,3 +21,12 @@ services:
         value: "false"
       - key: ENABLE_API_DOCS
         value: "false"
+      # Web Push (área de notificação): gerar o par VAPID uma única vez
+      # (passo a passo no README) e cadastrar os três valores no Render.
+      # Sem eles o servidor não envia nenhuma notificação.
+      - key: WEB_PUSH_VAPID_PUBLIC_KEY
+        sync: false
+      - key: WEB_PUSH_VAPID_PRIVATE_KEY
+        sync: false
+      - key: WEB_PUSH_VAPID_SUBJECT
+        sync: false

@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { enablePushNotifications as enableBrowserPushNotifications } from "@/lib/pushNotifications";
+import {
+  disablePushNotifications as disableBrowserPushNotifications,
+  enablePushNotifications as enableBrowserPushNotifications,
+  pushSupport,
+} from "@/lib/pushNotifications";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   BODY_FONTS,
@@ -524,18 +528,45 @@ export default function Settings() {
 
   const disablePushNotifications = () => withSubmitLock("disable-push", async () => {
     try {
-      const registration = await navigator.serviceWorker.getRegistration("/push-service-worker.js");
-      const subscription = await registration?.pushManager.getSubscription();
-      if (subscription) {
-        await api.delete("/notifications/push/subscribe", { data: subscription.toJSON() });
-        await subscription.unsubscribe();
-      }
+      await disableBrowserPushNotifications();
       setPushStatus((current) => ({ ...current, subscribed: false }));
       toast.success("Notificações desativadas neste navegador");
     } catch (error) {
       toast.error(error.response?.data?.detail || error.message || "Não foi possível desativar as notificações");
     }
   });
+
+  const testPushNotification = () => withSubmitLock("test-push", async () => {
+    try {
+      await api.post("/notifications/push/test");
+      toast.success("Teste enviado: confira a área de notificação do aparelho");
+    } catch (error) {
+      toast.error(error.response?.data?.detail || error.message || "Não foi possível enviar o teste");
+    }
+  });
+
+  const togglePushPreference = (eventType, enabled) => withSubmitLock(`push-pref-${eventType}`, async () => {
+    const previous = pushStatus?.preferences || {};
+    setPushStatus((current) => ({
+      ...current,
+      preferences: { ...(current?.preferences || {}), [eventType]: enabled },
+    }));
+    try {
+      const { data } = await api.put("/notifications/push/preferences", { [eventType]: enabled });
+      setPushStatus((current) => ({ ...current, preferences: data.preferences }));
+    } catch (error) {
+      setPushStatus((current) => ({ ...current, preferences: previous }));
+      toast.error(error.response?.data?.detail || "Não foi possível salvar a preferência");
+    }
+  });
+
+  const pushPermission = pushSupport().permission;
+  const pushPermissionLabel = {
+    granted: "Permissão concedida neste aparelho",
+    denied: "Permissão bloqueada neste aparelho: libere nas configurações do navegador/aplicativo",
+    default: "Permissão ainda não concedida neste aparelho",
+    unsupported: "Este navegador não oferece notificações push",
+  }[pushPermission];
 
   const resetSystemData = () => withSubmitLock("reset-data", async () => {
     const groups = resetMode === "all"
@@ -1125,26 +1156,67 @@ export default function Settings() {
           {category === "avisos" && (<>
       <section className="lokal-panel p-4 space-y-3" data-testid="browser-notification-settings">
         <div>
-          <h2 className="lokal-stencil text-sm mb-1">Notificações neste navegador</h2>
+          <h2 className="lokal-stencil text-sm mb-1">Notificações neste aparelho</h2>
           <p className="text-xs text-neutral-500">
-            Independente do Google Agenda e sem exigir plano Google pago. Envia os mesmos avisos pela barra de notificações:
-            eventos e revisões de veículos no dia anterior e no dia; pedidos em aberto diariamente a partir das 9h.
-            No iPhone/iPad, adicione o sistema à Tela de Início e permita notificações; no Android, permita notificações do navegador.
+            Avisos na área de notificação do celular/computador, independentes do Google Agenda:
+            pedido entregue ou retirado e entrada de estoque na hora; entregas agendadas, viagens
+            programadas, quadro de avisos e revisões hoje/amanhã; resumo de pedidos pendentes
+            em horário comercial. No iPhone/iPad, adicione o sistema à Tela de Início e permita
+            notificações; no Android, permita as notificações do aplicativo instalado.
             No plano gratuito do servidor, a entrega pode atrasar quando a API estiver suspensa.
+          </p>
+          <p className="text-xs mt-2" data-testid="push-permission-status">
+            {pushStatus?.subscribed
+              ? "Ativas neste aparelho. "
+              : "Ainda não ativadas neste aparelho. "}
+            {pushPermissionLabel}.
+            {pushStatus?.subscriptions > 1 && ` Você tem ${pushStatus.subscriptions} aparelhos/navegadores ativados.`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {!pushStatus?.subscribed ? (
             <button className="lm-btn lm-btn-olive" onClick={enablePushNotifications} disabled={isPending("enable-push") || !pushStatus?.configured} data-testid="enable-browser-notifications">
-              <Bell size={15} />{isPending("enable-push") ? "ATIVANDO..." : "ATIVAR NESTE NAVEGADOR"}
+              <Bell size={15} />{isPending("enable-push") ? "ATIVANDO..." : "ATIVAR NESTE APARELHO"}
             </button>
           ) : (
-            <button className="lm-btn lm-btn-dark" onClick={disablePushNotifications} disabled={isPending("disable-push")} data-testid="disable-browser-notifications">
-              {isPending("disable-push") ? "DESATIVANDO..." : "DESATIVAR NESTE NAVEGADOR"}
-            </button>
+            <>
+              <button className="lm-btn lm-btn-olive" onClick={testPushNotification} disabled={isPending("test-push")} data-testid="test-browser-notifications">
+                <Bell size={15} />{isPending("test-push") ? "ENVIANDO..." : "ENVIAR TESTE"}
+              </button>
+              <button className="lm-btn lm-btn-dark" onClick={disablePushNotifications} disabled={isPending("disable-push")} data-testid="disable-browser-notifications">
+                {isPending("disable-push") ? "DESATIVANDO..." : "DESATIVAR NESTE APARELHO"}
+              </button>
+            </>
           )}
-          {pushStatus && !pushStatus.configured && <span className="self-center text-xs text-amber-700">A configuração do servidor ainda está pendente.</span>}
+          {pushStatus && !pushStatus.configured && (
+            <span className="self-center text-xs text-amber-700">
+              O servidor ainda não tem as chaves de notificação configuradas
+              {pushStatus.missing_configuration?.length > 0 && ` (${pushStatus.missing_configuration.join(", ")})`}.
+              Sem isso nenhum aparelho recebe avisos.
+            </span>
+          )}
         </div>
+        {pushStatus?.types?.length > 0 && (
+          <div className="space-y-1" data-testid="push-preferences">
+            <h3 className="lokal-stencil text-xs">O que você quer receber</h3>
+            {pushStatus.types.map((type) => (
+              <label key={type.id} className="flex items-start gap-3 py-2 border-b border-neutral-200/60 last:border-0 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-1 h-5 w-5 shrink-0"
+                  checked={pushStatus.preferences?.[type.id] !== false}
+                  disabled={isPending(`push-pref-${type.id}`)}
+                  onChange={(event) => togglePushPreference(type.id, event.target.checked)}
+                  data-testid={`push-pref-${type.id}`}
+                />
+                <span>
+                  <span className="block text-sm font-medium">{type.label}</span>
+                  <span className="block text-xs text-neutral-500">{type.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
       </section>
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="google-calendar-settings">
         <div>
