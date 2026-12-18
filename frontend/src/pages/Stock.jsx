@@ -12,8 +12,8 @@ import useIsMobile from "@/hooks/useIsMobile";
 import { useAuth } from "@/contexts/AuthContext";
 import { getStockHistoryRows } from "@/lib/stockHistory";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { groupRowsByProduct, stockRowHighlightClass } from "@/lib/utils";
 import { buildStockPrintHtml } from "@/lib/stockPrint";
+import { buildReconciliationHtml, buildReportHtml, buildShelfLabelsHtml } from "@/lib/reportPrint";
 
 const KIND_STYLE = {
   ENTRADA: "bg-green-100 text-green-800", SAIDA: "bg-red-100 text-red-800", AVARIA: "bg-red-200 text-red-900",
@@ -34,31 +34,12 @@ const KIND_LABEL = {
 };
 const BLANK = { product_id: "", size: "", qty: 1, nf: "", reason: "", kind: "ENTRADA" };
 const BLANK_ENTRY_ITEM = { product_id: "", size: "", qty: 1 };
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-}[character]));
-
+// Imprimir completo/por categoria usa o mesmo formato em grade do
+// "Exportar PDF" (PR #19); o formato antigo linha a linha foi aposentado.
 const openPrint = (title, rows) => {
   const w = window.open("", "_blank");
   if (!w) return toast.error("Permita pop-ups para imprimir");
-  const tableRows = groupRowsByProduct(rows).map((group) => `
-    <tr class="product-title"><td colspan="5">${escapeHtml(group.name)}</td></tr>
-    ${group.variants.map((row) => `
-      <tr class="${stockRowHighlightClass(row)}">
-        <td>${escapeHtml(row.sku)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.cat)}</td>
-        <td>${escapeHtml(row.size)}</td><td>${escapeHtml(row.stock)}</td>
-      </tr>`).join("")}`).join("");
-  w.document.write(`<html><head><title>${title}</title><style>
-    body{font-family:Arial,sans-serif;padding:20px;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:18px;margin:0 0 4px;color:#4B5320}
-    table{width:100%;border-collapse:collapse;margin-top:10px}th{background:#111;color:#D9C9A0}
-    th,td{text-align:center}
-    .product-title td{font-weight:bold;background:#E8E2D5;color:#354017;font-size:12px;border-top:2px solid #4B5320}
-    .stock-above-min{background:#edf7ed}.stock-below-min{background:#fff8e6}.stock-zero{background:#fdeeee}
-    th,td{border:1px solid #444;padding:4px 6px;font-size:11px}</style></head><body>
-    <h1>LOKAL MILITAR — ${title}</h1><div style="font-size:11px">Emitido em ${new Date().toLocaleString("pt-BR")}</div>
-    <table><thead><tr><th>SKU</th><th>Produto</th><th>Categoria</th><th>Tamanho</th><th>Quantidade</th></tr></thead>
-    <tbody>${tableRows}</tbody></table>
-    <script>window.onload=()=>window.print()</script></body></html>`);
+  w.document.write(buildStockPrintHtml(rows, { title }));
   w.document.close();
 };
 
@@ -74,35 +55,7 @@ const printShelfLabels = (rows) => {
   if (!rows.length) return toast.error("Não há tamanhos com estoque para imprimir etiquetas");
   const printWindow = window.open("", "_blank");
   if (!printWindow) return toast.error("Permita pop-ups para imprimir etiquetas");
-  const labels = rows.map((row) => `
-    <article class="shelf-label">
-      <div class="label-brand">LOKAL MILITAR</div>
-      <div class="label-name">${escapeHtml(row.name)}</div>
-      <div class="label-category">${escapeHtml(row.cat)}</div>
-      <div class="label-details">
-        <span class="label-size">TAM. ${escapeHtml(row.size)}</span>
-      </div>
-      <div class="label-footer">
-        <span>SKU: ${escapeHtml(row.sku)}</span>
-        <span>PRAT.: ${escapeHtml(row.shelf || "—")}</span>
-      </div>
-    </article>`).join("");
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Etiquetas de prateleira</title>
-    <style>
-      @page{size:A4 portrait;margin:7mm}
-      *{box-sizing:border-box}
-      body{margin:0;color:#171717;font-family:Arial,sans-serif}
-      .label-sheet{display:grid;grid-template-columns:repeat(3,63.5mm);grid-auto-rows:38.1mm;column-gap:2.5mm;row-gap:0}
-      .shelf-label{height:38.1mm;padding:2.5mm;border:.25mm solid #555;display:flex;flex-direction:column;overflow:hidden;break-inside:avoid}
-      .label-brand{font-size:7pt;letter-spacing:1.2px;font-weight:800;color:#4B5320;border-bottom:.3mm solid #4B5320;padding-bottom:1mm}
-      .label-name{font-size:11pt;font-weight:800;line-height:1.1;margin-top:1.4mm;max-height:8mm;overflow:hidden}
-      .label-category{font-size:7pt;color:#555;margin-top:.7mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .label-details{display:flex;align-items:center;margin-top:auto}
-      .label-size{font-size:10pt;font-weight:800}
-      .label-footer{display:flex;justify-content:space-between;gap:2mm;margin-top:1mm;padding-top:1mm;border-top:.2mm solid #aaa;font-size:6.5pt;white-space:nowrap}
-      @media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
-    </style></head><body><main class="label-sheet">${labels}</main>
-    <script>window.onload=()=>window.print()</script></body></html>`);
+  printWindow.document.write(buildShelfLabelsHtml(rows));
   printWindow.document.close();
 };
 
@@ -132,6 +85,7 @@ export default function Stock() {
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
   const [reconciliationSearch, setReconciliationSearch] = useState("");
   const [countedQuantities, setCountedQuantities] = useState({});
+  const [blindCount, setBlindCount] = useState(false);
   const [loading, setLoading] = useState(true);
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const movementKeyRef = useRef("");
@@ -202,33 +156,7 @@ export default function Stock() {
   const printReconciliationSheet = () => {
     const printWindow = window.open("", "_blank");
     if (!printWindow) return toast.error("Permita pop-ups para imprimir a conferência");
-    const tableRows = groupRowsByProduct(allRows).map((group) => `
-      <tr class="product-title"><td colspan="4">${escapeHtml(group.name)}</td></tr>
-      ${group.variants.map((row) => `
-        <tr class="${stockRowHighlightClass(row)}">
-          <td></td>
-          <td>${escapeHtml(row.size)}</td>
-          <td>${escapeHtml(row.stock)}</td>
-          <td class="count-cell"></td>
-        </tr>`).join("")}`).join("");
-    printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Conferência de estoque</title>
-      <style>
-        body{font:12px Arial,sans-serif;padding:24px;color:#222;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-        h1{font-size:18px;color:#354017;margin:0 0 6px}
-        p{margin:0 0 12px}
-        table{width:100%;border-collapse:collapse}
-        th,td{border:1px solid #888;padding:6px;text-align:center}
-        th{background:#eee}
-        .product-title td{font-weight:bold;background:#E8E2D5;color:#354017;border-top:2px solid #4B5320}
-        .stock-above-min{background:#edf7ed}.stock-below-min{background:#fff8e6}.stock-zero{background:#fdeeee}
-        .count-cell{width:22%;height:26px}
-        @media print{body{padding:0}}
-      </style></head><body>
-      <h1>LOKAL MILITAR — Conferência de Estoque</h1>
-      <p>Emitido em ${escapeHtml(new Date().toLocaleString("pt-BR"))}</p>
-      <table><thead><tr><th>Produto</th><th>Tamanho</th><th>Quantidade atual</th><th>Contagem</th></tr></thead>
-      <tbody>${tableRows}</tbody></table>
-      <script>window.onload=()=>window.print()</script></body></html>`);
+    printWindow.document.write(buildReconciliationHtml(allRows, { blind: blindCount }));
     printWindow.document.close();
   };
   const submitReconciliation = () => withSubmitLock("stock-reconciliation", async () => {
@@ -391,31 +319,32 @@ export default function Stock() {
   const printSelectedEntries = () => {
     const groupsToPrint = entryGroups.filter(({ id }) => selectedEntryGroups.has(id));
     if (!groupsToPrint.length) return toast.error("Selecione ao menos uma entrada para imprimir");
-
-    const sections = groupsToPrint.map(({ nf, items }) => {
-      const orderedItems = [...items].sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
-      const totalQuantity = orderedItems.reduce((total, item) => total + Number(item.qty || 0), 0);
-      const dates = [...new Set(orderedItems.map((item) => formatDate(item.created_at)))];
-      const reasons = [...new Set(orderedItems.map((item) => item.reason).filter(Boolean))];
-      return `
-        <section>
-          <h2>${nf ? `Nota Fiscal ${escapeHtml(nf)}` : "Entrada sem número de NF"}</h2>
-          <p>Data: ${escapeHtml(dates.join(" · ")) || "—"}${reasons.length ? ` · Observação: ${escapeHtml(reasons.join(" · "))}` : ""}</p>
-          <table><thead><tr><th>SKU</th><th>Produto</th><th>Tamanho</th><th>Quantidade</th></tr></thead>
-          <tbody>${orderedItems.map((item) => `<tr><td>${escapeHtml(item.sku || "")}</td><td>${escapeHtml(item.product_name)}</td><td>${escapeHtml(item.size || "—")}</td><td>${escapeHtml(item.qty)}</td></tr>`).join("")}</tbody></table>
-          <p class="total">Total da entrada: ${escapeHtml(totalQuantity)}</p>
-        </section>`;
-    }).join("");
     const printWindow = window.open("", "_blank");
     if (!printWindow) return toast.error("Permita pop-ups para imprimir as entradas");
-    printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Entradas de estoque</title>
-      <style>body{font:12px Arial,sans-serif;padding:24px;color:#222}h1{font-size:20px;color:#354017}h2{font-size:15px;margin-bottom:4px;color:#354017}section{margin-top:24px;page-break-inside:avoid}p{margin:5px 0}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #aaa;padding:6px;text-align:left}th{background:#eee}.total{text-align:right;font-weight:bold}</style>
-      </head><body><h1>LOKAL MILITAR — Entradas de Estoque</h1>
-      <p>Emitido em ${escapeHtml(new Date().toLocaleString("pt-BR"))} · ${groupsToPrint.length} grupo(s) de entrada</p>
-      ${sections}
-      </body></html>`);
+    const totalPieces = groupsToPrint.reduce((sum, { items }) => sum + items.reduce((itemSum, item) => itemSum + Number(item.qty || 0), 0), 0);
+    printWindow.document.write(buildReportHtml({
+      title: "Entradas de estoque",
+      cards: [
+        { label: "grupos de entrada", value: groupsToPrint.length },
+        { label: "peças no total", value: totalPieces },
+      ],
+      sections: groupsToPrint.map(({ nf, items }) => {
+        const orderedItems = [...items].sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
+        const groupTotal = orderedItems.reduce((sum, item) => sum + Number(item.qty || 0), 0);
+        const dates = [...new Set(orderedItems.map((item) => formatDate(item.created_at)))];
+        const reasons = [...new Set(orderedItems.map((item) => item.reason).filter(Boolean))];
+        return {
+          title: nf ? `Nota Fiscal ${nf}` : "Entrada sem número de NF",
+          titleNote: `${groupTotal} peça(s)`,
+          note: `Data: ${dates.join(" · ") || "—"}${reasons.length ? ` · Observação: ${reasons.join(" · ")}` : ""}`,
+          headers: ["SKU", "Produto", "Tamanho", "Quantidade"],
+          aligns: ["left", "left", "center", "right"],
+          rows: orderedItems.map((item) => [item.sku || "—", item.product_name, item.size || "—", item.qty]),
+          footerRows: [["", "", "Total da entrada", groupTotal]],
+        };
+      }),
+    }));
     printWindow.document.close();
-    printWindow.setTimeout(() => printWindow.print(), 500);
     setEntryPrintOpen(false);
     setSelectedEntryGroups(new Set());
   };
@@ -988,6 +917,10 @@ export default function Stock() {
               onChange={(event) => setReconciliationSearch(event.target.value)}
               data-testid="stock-reconciliation-search"
             />
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={blindCount} onChange={(event) => setBlindCount(event.target.checked)} data-testid="stock-blind-count" />
+              Contagem cega (sem mostrar o sistema)
+            </label>
             <button type="button" className="lm-btn lm-btn-dark" onClick={printReconciliationSheet} data-testid="btn-print-stock-reconciliation">
               <Printer size={15} />Imprimir folha de contagem
             </button>

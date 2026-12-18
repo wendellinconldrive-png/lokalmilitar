@@ -22,6 +22,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import FilterMenu from "@/components/FilterMenu";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import { buildReportHtml, summarizeBy, sumValues } from "@/lib/reportPrint";
 
 const ICONS = { Shirt, Footprints, Package, Award, Shield, Star };
 const UNIT = { "Fardamento": "peças", "Calçados": "pares" };
@@ -61,47 +62,68 @@ const Kpi = ({ icon: Icon, label, value, sub, onClick, testid, colors, textColor
   </button>
 );
 
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-}[character]));
-
 const printDayClosure = (report, stockCheckRows = []) => {
   const printWindow = window.open("", "_blank");
   if (!printWindow) return false;
-  const table = (headers, rows) => `
-    <table><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.length ? rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${headers.length}">Sem movimentações</td></tr>`}</tbody></table>`;
-  const orderRows = report.orders.map((order) => [
-    `#${order.number}`, order.type, order.customer_name, order.status, formatBRL(order.total || 0),
-  ]);
-  const stockRows = report.stock_movements.map((movement) => [
-    movement.kind, movement.product_name, movement.size, movement.qty, movement.nf || movement.reason || "",
-  ]);
-  const stockCheckTableRows = stockCheckRows.map((row) => [
-    row.productName,
-    row.size,
-    row.moved,
-    row.systemStock ?? "—",
-    row.physicalStock ?? "—",
-    row.difference ?? "—",
-  ]);
-  const expenseRows = report.expenses.map((expense) => [
-    expense.type, expense.description, expense.km ?? "", expense.odometer_km ?? "",
-    formatBRL(Number(expense.amount || 0) + Number(expense.fuel_cost || 0) + Number(expense.toll_cost || 0) + Number(expense.daily_allowance || 0)),
-  ]);
-
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Fechamento do dia ${escapeHtml(report.date)}</title>
-    <style>body{font:12px Arial,sans-serif;padding:24px;color:#222}h1,h2{color:#354017}h1{font-size:20px}h2{font-size:15px;margin-top:26px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #aaa;padding:6px;text-align:left}th{background:#eee}.summary{display:flex;gap:24px;padding:12px 0}.summary div{padding:8px;border:1px solid #aaa}</style>
-    </head><body><h1>LOKAL MILITAR — Fechamento do dia ${escapeHtml(report.date.split("-").reverse().join("/"))}</h1>
-    <p>Registrado em ${escapeHtml(new Date(report.closed_at).toLocaleString("pt-BR"))} por ${escapeHtml(report.closed_by)}</p>
-    <div class="summary"><div>Pedidos: ${report.summary.orders_count} · ${formatBRL(report.summary.orders_total)}</div><div>Movimentações de estoque: ${report.summary.stock_movements_count}</div><div>Despesas: ${report.summary.expenses_count} · ${formatBRL(report.summary.expenses_total)}</div></div>
-    <h2>Pedidos, vendas, trocas e devoluções</h2>${table(["Pedido", "Tipo", "Cliente", "Status", "Total"], orderRows)}
-    <h2>Movimentações de estoque</h2>${table(["Tipo", "Produto", "Tamanho", "Qtd.", "NF / Motivo"], stockRows)}
-    <h2>Conferência física dos itens movimentados</h2>${table(["Produto", "Tamanho", "Qtd. movimentada no dia", "Estoque atual no sistema", "Estoque físico", "Diferença"], stockCheckTableRows)}
-    <h2>Despesas, insumos e viagens</h2>${table(["Tipo", "Descrição", "KM", "KM no painel", "Valor"], expenseRows)}
-    </body></html>`);
+  const ordersTotal = sumValues(report.orders, (order) => order.total);
+  const expensesTotal = sumValues(report.expenses, (expense) => (
+    Number(expense.amount || 0) + Number(expense.fuel_cost || 0)
+    + Number(expense.toll_cost || 0) + Number(expense.daily_allowance || 0)
+  ));
+  const divergent = stockCheckRows.filter((row) => Number(row.difference || 0) !== 0).length;
+  printWindow.document.write(buildReportHtml({
+    title: `Fechamento do dia ${report.date.split("-").reverse().join("/")}`,
+    subtitle: `Registrado em ${new Date(report.closed_at).toLocaleString("pt-BR")} por ${report.closed_by}`,
+    cards: [
+      { label: `pedidos (${report.summary.orders_count})`, value: formatBRL(report.summary.orders_total) },
+      { label: "movimentações de estoque", value: report.summary.stock_movements_count },
+      { label: `despesas (${report.summary.expenses_count})`, value: formatBRL(report.summary.expenses_total) },
+      { label: "divergências na conferência", value: divergent },
+    ],
+    sections: [
+      {
+        title: "Pedidos, vendas, trocas e devoluções",
+        headers: ["Pedido", "Tipo", "Cliente", "Status", "Total"],
+        aligns: ["center", "left", "left", "center", "right"],
+        rows: report.orders.map((order) => [`#${order.number}`, order.type, order.customer_name, order.status, formatBRL(order.total || 0)]),
+        footerRows: [["", "", "", "Total dos pedidos", formatBRL(ordersTotal)]],
+        empty: "Sem movimentações",
+      },
+      {
+        title: "Movimentações de estoque",
+        headers: ["Tipo", "Produto", "Tamanho", "Qtd.", "NF / Motivo"],
+        aligns: ["left", "left", "center", "center", "left"],
+        rows: report.stock_movements.map((movement) => [movement.kind, movement.product_name, movement.size, movement.qty, movement.nf || movement.reason || "—"]),
+        empty: "Sem movimentações",
+      },
+      {
+        title: "Conferência física dos itens movimentados",
+        note: divergent ? `${divergent} item(ns) com diferença entre sistema e contagem física, destacados em vermelho.` : "Sem divergências entre sistema e contagem física.",
+        headers: ["Produto", "Tamanho", "Qtd. movimentada no dia", "Estoque atual no sistema", "Estoque físico", "Diferença"],
+        aligns: ["left", "center", "center", "center", "center", "center"],
+        rows: stockCheckRows.map((row) => [
+          row.productName, row.size, row.moved,
+          row.systemStock ?? "—", row.physicalStock ?? "—",
+          Number(row.difference || 0) !== 0
+            ? { value: row.difference, className: "divergent" }
+            : (row.difference ?? "—"),
+        ]),
+        empty: "Sem movimentações",
+      },
+      {
+        title: "Despesas, insumos e viagens",
+        headers: ["Tipo", "Descrição", "KM", "KM no painel", "Valor"],
+        aligns: ["left", "left", "center", "center", "right"],
+        rows: report.expenses.map((expense) => [
+          expense.type, expense.description, expense.km ?? "—", expense.odometer_km ?? "—",
+          formatBRL(Number(expense.amount || 0) + Number(expense.fuel_cost || 0) + Number(expense.toll_cost || 0) + Number(expense.daily_allowance || 0)),
+        ]),
+        footerRows: [["", "", "", "Total das despesas", formatBRL(expensesTotal)]],
+        empty: "Sem movimentações",
+      },
+    ],
+  }));
   printWindow.document.close();
-  printWindow.setTimeout(() => printWindow.print(), 500);
   return true;
 };
 
@@ -116,34 +138,57 @@ const printMonthlyExpenseReport = (expenses, summary, month, vehicleLabel, vehic
     toast.error("Permita pop-ups para gerar o PDF");
     return;
   }
-  const rows = buildMonthlyExpenseDetails(expenses, vehicles).map((detail) => [
-    formatExpenseDate(detail.date),
-    detail.category,
-    detail.description,
-    detail.vehicle,
-    detail.detail,
-    formatBRL(detail.amount),
-  ]);
-  const table = `
-    <table><thead><tr>${["Data", "Categoria", "Descrição / item", "Veículo", "Detalhes", "Valor"].map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.length ? rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("") : '<tr><td colspan="6">Nenhuma despesa encontrada neste período.</td></tr>'}</tbody></table>`;
+  const details = buildMonthlyExpenseDetails(expenses, vehicles);
   const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
-
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Despesas do mês ${escapeHtml(monthLabel)}</title>
-    <style>body{font:12px Arial,sans-serif;padding:24px;color:#222}h1,h2{color:#354017}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #aaa;padding:6px;text-align:left}th{background:#eee}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:16px}.summary div{border:1px solid #aaa;padding:8px}.total{font-weight:bold}.grand-total{margin-top:24px;padding:14px;border:2px solid #354017;text-align:right;font-size:18px;font-weight:bold}@media print{body{padding:0}}</style>
-    </head><body><h1>LOKAL MILITAR — Relatório mensal de gastos</h1>
-    <p>Período: ${escapeHtml(monthLabel)} · Veículo: ${escapeHtml(vehicleLabel)} · ${expenses.length} registro(s)</p>
-    <div class="summary">
-      <div>Insumos: ${escapeHtml(formatBRL(summary.supplies))}</div>
-      <div>Manutenção: ${escapeHtml(formatBRL(summary.maintenance))}</div>
-      <div>Combustível: ${escapeHtml(formatBRL(summary.fuel))}</div>
-      <div>Pedágios: ${escapeHtml(formatBRL(summary.tolls))}</div>
-      <div>Diárias e outros custos de entrega: ${escapeHtml(formatBRL(summary.deliveryOther))}</div>
-      <div class="total">Total geral: ${escapeHtml(formatBRL(summary.total))}</div>
-    </div>${table}
-    <div class="grand-total">TOTAL GASTO NO MÊS: ${escapeHtml(formatBRL(summary.total))}</div></body></html>`);
+  const byVehicle = summarizeBy(
+    details.filter((detail) => detail.vehicle && detail.vehicle !== "—"),
+    (detail) => detail.vehicle,
+    (detail) => detail.amount,
+  );
+  printWindow.document.write(buildReportHtml({
+    title: "Relatório mensal de gastos",
+    subtitle: `Período: ${monthLabel} · Veículo: ${vehicleLabel} · ${expenses.length} registro(s)`,
+    cards: [
+      { label: "total gasto no mês", value: formatBRL(summary.total) },
+      { label: "insumos", value: formatBRL(summary.supplies) },
+      { label: "manutenção", value: formatBRL(summary.maintenance) },
+      { label: "combustível", value: formatBRL(summary.fuel) },
+    ],
+    sections: [
+      {
+        title: "Resumo por categoria",
+        headers: ["Categoria", "Valor"],
+        aligns: ["left", "right"],
+        rows: [
+          ["Insumos", formatBRL(summary.supplies)],
+          ["Manutenção", formatBRL(summary.maintenance)],
+          ["Combustível", formatBRL(summary.fuel)],
+          ["Pedágios", formatBRL(summary.tolls)],
+          ["Diárias e outros custos de entrega", formatBRL(summary.deliveryOther)],
+        ],
+        footerRows: [["Total geral", formatBRL(summary.total)]],
+      },
+      ...(byVehicle.groups.length > 1 ? [{
+        title: "Subtotal por veículo",
+        headers: ["Veículo", "Registros", "Valor"],
+        aligns: ["left", "center", "right"],
+        rows: byVehicle.groups.map((group) => [group.label, group.count, formatBRL(group.total)]),
+        footerRows: [["Total dos veículos", byVehicle.groups.reduce((sum, group) => sum + group.count, 0), formatBRL(byVehicle.total)]],
+      }] : []),
+      {
+        title: "Detalhamento",
+        headers: ["Data", "Categoria", "Descrição / item", "Veículo", "Detalhes", "Valor"],
+        aligns: ["center", "left", "left", "left", "left", "right"],
+        rows: details.map((detail) => [
+          formatExpenseDate(detail.date), detail.category, detail.description,
+          detail.vehicle, detail.detail, formatBRL(detail.amount),
+        ]),
+        footerRows: [["", "", "", "", "Total gasto no mês", formatBRL(summary.total)]],
+        empty: "Nenhuma despesa encontrada neste período.",
+      },
+    ],
+  }));
   printWindow.document.close();
-  printWindow.setTimeout(() => printWindow.print(), 300);
 };
 
 export default function Dashboard() {
