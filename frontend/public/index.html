@@ -49,10 +49,12 @@
         <div id="lm-splash" role="status" aria-label="Carregando o Lokal Militar">
           <img src="%PUBLIC_URL%/icon-512.png" alt="Lokal Militar" />
           <div class="lm-splash-status"><span class="lm-splash-spin"></span><span id="lm-splash-text">Carregando…</span></div>
+          <button id="lm-splash-reload" type="button" onclick="window.location.reload()" style="display:none;background:#3f6212;color:#fff;border:0;border-radius:8px;padding:12px 22px;font-family:system-ui,sans-serif;font-size:15px;cursor:pointer">Recarregar</button>
         </div>
         <script>
           setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='Conectando ao servidor…';},6000);
           setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='O servidor está acordando, só um instante…';},20000);
+          setTimeout(function(){var b=document.getElementById('lm-splash-reload');if(b&&document.getElementById('lm-splash'))b.style.display='block';},18000);
         </script>
         <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root"></div>
