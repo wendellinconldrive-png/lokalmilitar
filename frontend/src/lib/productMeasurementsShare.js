@@ -50,3 +50,26 @@ export function measurementsShareMessage(product) {
     .filter(Boolean)
     .join(" · ");
 }
+
+// Layout paisagem da imagem de medidas: largura cresce com o número
+// de medidas e a fonte diminui quando são muitas, para a tabela
+// tamanho × medidas caber inteira, sem coluna cortada. Cabeçalhos
+// quebram em duas linhas (nunca cortam a palavra).
+export function measurementsShareLayout(names = [], rows = []) {
+  const columns = Math.max(1, names.length);
+  const sizeColumnWidth = 150;
+  const measureColumnWidth = columns <= 3 ? 210 : columns <= 5 ? 185 : columns <= 7 ? 175 : 150;
+  const contentWidth = sizeColumnWidth + columns * measureColumnWidth;
+  const width = Math.min(1680, Math.max(960, contentWidth + 96));
+  const scale = Math.min(1, (width - 96) / contentWidth);
+  return {
+    width,
+    sizeColumnWidth: Math.round(sizeColumnWidth * scale),
+    measureColumnWidth: Math.round(measureColumnWidth * scale),
+    headerFontSize: columns > 7 ? 18 : columns > 5 ? 20 : 22,
+    valueFontSize: columns > 7 ? 22 : columns > 5 ? 25 : columns > 3 ? 27 : 30,
+    sizeFontSize: columns > 5 ? 26 : 30,
+    cellPaddingY: rows.length > 8 ? 12 : 15,
+    cellPaddingX: 10,
+  };
+}

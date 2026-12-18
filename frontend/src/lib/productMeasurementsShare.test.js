@@ -2,6 +2,7 @@ import {
   measurementsShareFileName,
   measurementsShareList,
   measurementsShareMessage,
+  measurementsShareLayout,
   measurementsShareTable,
 } from "./productMeasurementsShare";
 
@@ -50,6 +51,26 @@ describe("productMeasurementsShare", () => {
     });
     expect(rows.map((row) => [row.size, row.values.Cintura.value]))
       .toEqual([["P", "82"], ["M", "82"]]);
+  });
+
+  test("layout paisagem cabe 6 medidas × 7 tamanhos sem cortar coluna", () => {
+    const names = ["CINTURA", "QUADRIL", "GANCHO", "PANTURRILHA", "LARGURA DA COXA", "COMPRIMENTO"];
+    const rows = ["PP", "P", "M", "G", "GG", "XG", "XXG"].map((size) => ({ size, values: {} }));
+    const layout = measurementsShareLayout(names, rows);
+    expect(layout.width).toBeGreaterThanOrEqual(1280);
+    const tableWidth = layout.sizeColumnWidth + names.length * layout.measureColumnWidth;
+    expect(tableWidth).toBeLessThanOrEqual(layout.width - 96);
+    // "PANTURRILHA" (11 letras) cabe na coluna no tamanho da fonte do cabeçalho
+    expect(layout.measureColumnWidth).toBeGreaterThan(11 * layout.headerFontSize * 0.62);
+    expect(layout.valueFontSize).toBeLessThan(30);
+  });
+
+  test("layout continua paisagem com poucas medidas e fonte menor com muitas", () => {
+    expect(measurementsShareLayout(["Cintura"], [{ size: "M" }]).width).toBe(960);
+    const many = measurementsShareLayout(Array.from({ length: 10 }, (_, i) => `Medida ${i}`), []);
+    expect(many.width).toBeLessThanOrEqual(1680);
+    expect(many.headerFontSize).toBeLessThan(measurementsShareLayout(["Cintura"], []).headerFontSize);
+    expect(many.sizeColumnWidth + 10 * many.measureColumnWidth).toBeLessThanOrEqual(many.width - 96);
   });
 
   test("nome do arquivo e mensagem de compartilhamento", () => {
