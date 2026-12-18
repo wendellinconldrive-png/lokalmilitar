@@ -3,6 +3,7 @@ import { Outlet, NavLink, Navigate, useLocation, useNavigate } from "react-route
 import { useAuth } from "@/contexts/AuthContext";
 import BrandMark from "@/components/BrandMark";
 import PageLoading from "@/components/PageLoading";
+import ScreenSaver from "@/components/ScreenSaver";
 import { api } from "@/lib/api";
 import { downloadCurrentBackup, formatBackupDestination } from "@/lib/localBackups";
 import { enablePushNotifications, isInstalledApp, isIosDevice, isMobileDevice } from "@/lib/pushNotifications";
@@ -300,6 +301,7 @@ export default function AppLayout() {
 
   return (
     <div className="App flex" style={{ minHeight: "100vh" }}>
+      <ScreenSaver />
       <Dialog open={pendingDialogOpen} onOpenChange={setPendingDialogOpen}>
         <DialogContent className="max-h-[85vh] overflow-y-auto" data-testid="pending-items-dialog">
           <DialogHeader>

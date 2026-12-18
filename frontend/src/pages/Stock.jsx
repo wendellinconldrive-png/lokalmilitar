@@ -439,7 +439,7 @@ export default function Stock() {
   };
 
   const renderHistoryRow = (m, nested) => (
-      <tr key={m.id} className={nested ? "bg-black/[0.03]" : undefined}>
+      <tr key={m.id} className={nested ? "lm-history-nested-row" : undefined}>
         <td className="text-xs whitespace-nowrap">{formatDate(m.created_at)}</td>
         <td>
           <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>

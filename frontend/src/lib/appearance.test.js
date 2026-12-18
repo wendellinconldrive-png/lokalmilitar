@@ -55,7 +55,7 @@ describe("appearance single source of truth", () => {
       panel_color: "#F0F0F0",
       theme: { chip_color: "#111111" },
     });
-    expect(Object.keys(payload).sort()).toEqual(["background_color", "panel_color", "theme"]);
+    expect(Object.keys(payload).sort()).toEqual(["background_color", "panel_color", "screensaver", "theme"]);
     expect(payload.theme.chip_color).toBe("#111111");
     expect(payload.theme.primary_color).toBe(DEFAULT_THEME.primary_color);
   });

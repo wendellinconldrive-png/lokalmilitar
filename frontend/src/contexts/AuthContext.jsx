@@ -18,6 +18,7 @@ const readSavedAppearance = () => {
       background_color: localStorage.getItem("system_background_color"),
       panel_color: localStorage.getItem("system_panel_color"),
       theme: JSON.parse(localStorage.getItem("system_theme") || "{}"),
+      screensaver: JSON.parse(localStorage.getItem("system_screensaver") || "null"),
     });
   } catch {
     return DEFAULT_APPEARANCE;
@@ -62,6 +63,7 @@ export function AuthProvider({ children }) {
       ...current,
       ...patch,
       theme: { ...current.theme, ...(patch.theme || {}) },
+      screensaver: { ...current.screensaver, ...(patch.screensaver || {}) },
     }));
   }, []);
   const applyBg = useCallback((color) => previewAppearance({ background_color: color }), [previewAppearance]);
@@ -77,6 +79,7 @@ export function AuthProvider({ children }) {
     localStorage.setItem("system_background_color", next.background_color);
     localStorage.setItem("system_panel_color", next.panel_color);
     localStorage.setItem("system_theme", JSON.stringify(next.theme));
+    localStorage.setItem("system_screensaver", JSON.stringify(next.screensaver));
     return next;
   }, []);
   const discardAppearancePreview = useCallback(() => {
