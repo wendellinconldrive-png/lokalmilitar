@@ -193,6 +193,8 @@ export function PrintOrder80mm({ order, settings }) {
   return (
     <div className="print-80">
       <div style={{ textAlign: "center", fontWeight: 700, fontSize: 13 }}>LOKAL MILITAR</div>
+      {settings?.address && <div style={{ textAlign: "center", fontSize: 9 }}>{settings.address}</div>}
+      <div style={{ textAlign: "center", fontSize: 9 }}>{[settings?.phone, settings?.instagram].filter(Boolean).join(" · ")}</div>
       <div style={{ textAlign: "center", fontSize: 9 }}>CNPJ {settings?.cnpj}</div>
       {dash}
       <div>{TYPE_LABEL[order.type] || order.type} <b>#{order.number}</b></div>
@@ -207,6 +209,7 @@ export function PrintOrder80mm({ order, settings }) {
         </div>
       ))}
       {dash}
+      <div style={{ display: "flex", justifyContent: "space-between" }}><span>Subtotal</span><span>{num(items.reduce((sum, it) => sum + Number(it.subtotal || it.qty * it.unit_price || 0), 0))}</span></div>
       {Number(order.discount) > 0 && <div style={{ display: "flex", justifyContent: "space-between" }}><span>Desconto</span><span>-{num(order.discount)}</span></div>}
       <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}><span>TOTAL</span><span>{formatBRL(order.total || 0)}</span></div>
       <div>Pagamento: {order.payment}</div>
