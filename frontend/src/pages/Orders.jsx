@@ -14,6 +14,7 @@ import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
+import { addRowSectionFromFocus, focusFieldByTestId, isAddRowShortcut } from "@/lib/addRowShortcut";
 import { applySizeGrade, gradeQuantitiesFromItems, mergeDuplicateItems, newIdempotencyKey, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
 import { formatRouteKm, selectDeliveryRouteOrders } from "@/lib/deliveryRoute";
 import { enterLandscapeSignature, exitLandscapeSignature } from "@/lib/signatureOrientation";
@@ -382,20 +383,30 @@ export default function Orders({ mode }) {
     ...current,
     items: [...current.items, { product_id: "", name: "", size: "", qty: 1, unit_price: 0 }],
   })), []);
+  const addReturnItem = useCallback(() => setEditing((current) => current && ({
+    ...current,
+    returned_items: [...(current.returned_items || []), { product_id: "", name: "", size: "", qty: 1, reason: "" }],
+  })), []);
   useEffect(() => {
     if (!open) return undefined;
     const handleShortcut = (event) => {
-      const isPlus = event.key === "+" || event.key === "Add" || event.code === "NumpadAdd"
-        || (event.code === "Equal" && event.shiftKey);
-      if (event.ctrlKey && isPlus) {
-        event.preventDefault();
-        pendingProductFocusIndex.current = editing?.items?.length || 0;
-        addItem();
+      if (!isAddRowShortcut(event)) return;
+      event.preventDefault();
+      // Contextual: dentro dos itens devolvidos, nova linha de devolução;
+      // nos itens (produto ou troca) e fora das seções, nova linha de
+      // produto — comportamento atual mantido.
+      if (addRowSectionFromFocus(event.target)?.section === "returned-items") {
+        const index = editing?.returned_items?.length || 0;
+        addReturnItem();
+        focusFieldByTestId(`returned-product-${index}`);
+        return;
       }
+      pendingProductFocusIndex.current = editing?.items?.length || 0;
+      addItem();
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [addItem, editing?.items?.length, open]);
+  }, [addItem, addReturnItem, editing?.items?.length, editing?.returned_items?.length, open]);
   useEffect(() => {
     const index = pendingProductFocusIndex.current;
     if (!open || index === null) return;
@@ -471,7 +482,6 @@ export default function Orders({ mode }) {
     }
     setGradeDraft(null);
   };
-  const addReturnItem = (key) => setEditing(e => ({ ...e, [key]:[...(e[key]||[]), { product_id:"", name:"", size:"", qty:1, reason:"" }] }));
   const dismantlingInfo = (item, index) => {
     if (!editing || editing.id || editing.type !== "VENDA" || !item.product_id || !item.size) return null;
     const matchingItems = editing.items
@@ -1799,7 +1809,7 @@ export default function Orders({ mode }) {
               </label>
 
               {/* Items */}
-              <div>
+              <div data-add-row-section="order-items">
                 <div className="flex items-center justify-between">
                   <div className="font-head text-sm">Itens{editing.type === "VENDA" ? " *" : ""}</div>
                   <button type="button" className="text-xs underline" onClick={addItem} title="Atalho: Ctrl + Mais (+)" data-testid="add-order-item">
@@ -1993,10 +2003,10 @@ export default function Orders({ mode }) {
               {/* Returns inside order */}
               <details className="border p-2">
                 <summary className="cursor-pointer text-sm font-mono">+ Trocas/Devoluções durante este pedido</summary>
-                <div className="mt-2">
+                <div className="mt-2" data-add-row-section="returned-items">
                   <div className="flex items-center justify-between">
                     <div className="text-xs">Itens Devolvidos (voltam ao estoque)</div>
-                    <button type="button" className="text-xs underline" onClick={()=>addReturnItem("returned_items")}>+ Item</button>
+                    <button type="button" className="text-xs underline" onClick={addReturnItem} title="Atalho: Ctrl + Mais (+) dentro dos itens devolvidos" data-testid="add-returned-item">+ Item</button>
                   </div>
                   {(editing.returned_items||[]).map((r,i)=>(
                     <div key={i} className="grid grid-cols-4 sm:grid-cols-12 gap-2 mt-1">

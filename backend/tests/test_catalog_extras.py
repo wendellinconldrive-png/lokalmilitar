@@ -8,28 +8,50 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import catalog_extras as extras
 
 
-def test_measurements_normalize_and_drop_blank_rows():
+GRADE = [{"size": "P"}, {"size": "M"}, {"size": "G"}]
+
+
+def test_measurements_normalize_per_size_and_drop_blank_rows():
     assert extras.normalize_measurements([
-        {"name": " Cintura ", "value": "82", "unit": "cm"},
-        {"name": "Quadril", "value": "98-102"},
-        {"name": "", "value": "", "unit": "cm"},
-    ]) == [
-        {"name": "Cintura", "value": "82", "unit": "cm"},
-        {"name": "Quadril", "value": "98-102", "unit": "cm"},
+        {"size": "P", "name": " Cintura ", "value": "80", "unit": "cm"},
+        {"size": "M", "name": "Cintura", "value": "84-88"},
+        {"size": "G", "name": "", "value": "", "unit": "cm"},
+    ], GRADE) == [
+        {"size": "P", "name": "Cintura", "value": "80", "unit": "cm"},
+        {"size": "M", "name": "Cintura", "value": "84-88", "unit": "cm"},
     ]
-    assert extras.normalize_measurements(None) == []
-    assert extras.normalize_measurements([]) == []
+    assert extras.normalize_measurements(None, GRADE) == []
+    assert extras.normalize_measurements([], GRADE) == []
+
+
+def test_legacy_measurements_without_size_become_base_for_every_size():
+    assert extras.normalize_measurements([
+        {"name": "Cintura", "value": "82", "unit": "cm"},
+        {"size": "M", "name": "Cintura", "value": "86", "unit": "cm"},
+    ], GRADE) == [
+        {"size": "P", "name": "Cintura", "value": "82", "unit": "cm"},
+        {"size": "M", "name": "Cintura", "value": "86", "unit": "cm"},
+        {"size": "G", "name": "Cintura", "value": "82", "unit": "cm"},
+    ]
+    # Sem grade, a medida antiga fica como está (nada se perde).
+    assert extras.normalize_measurements(
+        [{"name": "Cintura", "value": "82"}], []
+    ) == [{"size": "", "name": "Cintura", "value": "82", "unit": "cm"}]
 
 
 @pytest.mark.parametrize("value", [
-    [{"name": "Cintura", "value": ""}],
-    [{"name": "", "value": "82"}],
-    [{"name": "Cintura", "value": "82"}, {"name": "cintura", "value": "84"}],
+    [{"size": "P", "name": "Cintura", "value": ""}],
+    [{"size": "P", "name": "", "value": "80"}],
+    # Duplicada no mesmo tamanho (em tamanhos diferentes pode).
+    [{"size": "P", "name": "Cintura", "value": "80"},
+     {"size": "P", "name": "cintura", "value": "81"}],
+    # Tamanho fora da grade do produto.
+    [{"size": "XG", "name": "Cintura", "value": "92"}],
     "cintura 82",
 ])
-def test_measurements_reject_incomplete_or_duplicate(value):
+def test_measurements_reject_incomplete_duplicate_or_unknown_size(value):
     with pytest.raises(ValueError):
-        extras.normalize_measurements(value)
+        extras.normalize_measurements(value, GRADE)
 
 
 def test_customer_prices_normalize_round_and_drop_unselected():

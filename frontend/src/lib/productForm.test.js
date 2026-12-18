@@ -1,4 +1,4 @@
-import { buildProductPayload, formatMeasurements, validateMeasurements, validateProductGrade } from "./productForm";
+import { buildProductPayload, expandLegacyMeasurements, formatMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "./productForm";
 
 describe("buildProductPayload", () => {
   it("does not resend stock balances when editing a product", () => {
@@ -61,42 +61,83 @@ describe("validateProductGrade", () => {
 });
 
 describe("measurements", () => {
-  it("payload limpa linhas em branco e mantém nome/valor/unidade", () => {
+  const grade = [{ size: "P" }, { size: "M" }, { size: "G" }];
+
+  it("payload mantém a medida de cada tamanho e limpa linhas em branco", () => {
     const payload = buildProductPayload({
       name: "Calça",
       sku: "C1",
       stock_min: 0,
-      sizes: [],
+      sizes: grade,
       measurements: [
-        { name: " Cintura ", value: "82", unit: "cm" },
-        { name: "", value: "", unit: "cm" },
-        { name: "Gancho", value: "28" },
+        { size: "P", name: " Cintura ", value: "80", unit: "cm" },
+        { size: "M", name: "Cintura", value: "84", unit: "cm" },
+        { size: "G", name: "", value: "", unit: "cm" },
+        { size: "G", name: "Gancho", value: "30" },
       ],
     });
     expect(payload.measurements).toEqual([
-      { name: "Cintura", value: "82", unit: "cm" },
-      { name: "Gancho", value: "28", unit: "cm" },
+      { size: "P", name: "Cintura", value: "80", unit: "cm" },
+      { size: "M", name: "Cintura", value: "84", unit: "cm" },
+      { size: "G", name: "Gancho", value: "30", unit: "cm" },
     ]);
   });
 
-  it("valida medida incompleta ou duplicada", () => {
-    expect(validateMeasurements({ measurements: [{ name: "Cintura", value: "" }] })).toMatch(/nome e o valor/);
-    expect(validateMeasurements({
-      measurements: [
-        { name: "Cintura", value: "82" },
-        { name: "cintura", value: "84" },
+  it("medida antiga sem tamanho vira base de todos os tamanhos", () => {
+    const expanded = expandLegacyMeasurements(
+      [
+        { name: "Cintura", value: "82", unit: "cm" },
+        { size: "M", name: "Cintura", value: "86", unit: "cm" },
       ],
-    })).toMatch(/duplicada/);
-    expect(validateMeasurements({ measurements: [] })).toBeNull();
+      grade,
+    );
+    expect(expanded).toEqual([
+      { size: "P", name: "Cintura", value: "82", unit: "cm" },
+      { size: "M", name: "Cintura", value: "86", unit: "cm" },
+      { size: "G", name: "Cintura", value: "82", unit: "cm" },
+    ]);
+    // Sem grade, a medida antiga fica como está (nada se perde).
+    expect(expandLegacyMeasurements([{ name: "Cintura", value: "82" }], []))
+      .toEqual([{ size: "", name: "Cintura", value: "82", unit: "cm" }]);
   });
 
-  it("formata para exibição na tela do produto", () => {
-    expect(formatMeasurements({
+  it("valida medida incompleta, duplicada no tamanho e tamanho fora da grade", () => {
+    expect(validateMeasurements({ sizes: grade, measurements: [{ size: "P", name: "Cintura", value: "" }] }))
+      .toMatch(/nome e o valor/);
+    expect(validateMeasurements({
+      sizes: grade,
       measurements: [
-        { name: "Cintura", value: "82", unit: "cm" },
-        { name: "Quadril", value: "98", unit: "cm" },
+        { size: "P", name: "Cintura", value: "80" },
+        { size: "P", name: "cintura", value: "81" },
       ],
-    })).toBe("Cintura: 82 cm · Quadril: 98 cm");
+    })).toMatch(/duplicada no tamanho P/);
+    // Mesmo nome em tamanhos diferentes é o esperado.
+    expect(validateMeasurements({
+      sizes: grade,
+      measurements: [
+        { size: "P", name: "Cintura", value: "80" },
+        { size: "M", name: "Cintura", value: "84" },
+      ],
+    })).toBeNull();
+    expect(validateMeasurements({
+      sizes: grade,
+      measurements: [{ size: "XG", name: "Cintura", value: "92" }],
+    })).toMatch(/não está na grade/);
+    expect(validateMeasurements({ sizes: grade, measurements: [] })).toBeNull();
+  });
+
+  it("formata agrupado por tamanho e lista nomes reaproveitáveis", () => {
+    const product = {
+      sizes: grade,
+      measurements: [
+        { size: "P", name: "Cintura", value: "80", unit: "cm" },
+        { size: "P", name: "Quadril", value: "96", unit: "cm" },
+        { size: "M", name: "Cintura", value: "84", unit: "cm" },
+      ],
+    };
+    expect(formatMeasurements(product))
+      .toBe("P: Cintura 80 cm · Quadril 96 cm | M: Cintura 84 cm");
+    expect(measurementNames(product.measurements)).toEqual(["Cintura", "Quadril"]);
     expect(formatMeasurements({})).toBe("");
   });
 });

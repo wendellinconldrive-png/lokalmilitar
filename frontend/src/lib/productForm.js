@@ -6,22 +6,25 @@
 // preservado pelo servidor. Estoque inicial só no cadastro novo.
 
 export function buildProductPayload(editing) {
-  const { stock_min, ...product } = editing;
+  const { stock_min, _legacyMeasurementsExpanded, ...product } = editing;
   const isEdit = Boolean(editing.id);
   product.sizes = (product.sizes || []).map((size) => (
     isEdit
       ? { size: size.size, stock_min: Number(stock_min || 0) }
       : { ...size, stock: Number(size.stock || 0), stock_min: Number(stock_min || 0) }
   ));
-  product.measurements = cleanMeasurements(product.measurements);
+  product.measurements = expandLegacyMeasurements(product.measurements, product.sizes)
+    .filter((entry) => entry.name || entry.value);
   return product;
 }
 
-// Medidas livres do produto (cintura, quadril, gancho...): linha em
-// branco não salva; nome e valor são obrigatórios nas demais.
+// Medidas por tamanho da grade (cintura do P, cintura do M...): cada
+// medida carrega o tamanho a que pertence. Linha em branco não salva;
+// nome e valor são obrigatórios nas demais.
 export function cleanMeasurements(measurements) {
   return (measurements || [])
     .map((entry) => ({
+      size: String(entry?.size || "").trim(),
       name: String(entry?.name || "").trim(),
       value: String(entry?.value || "").trim(),
       unit: String(entry?.unit || "cm").trim() || "cm",
@@ -29,23 +32,97 @@ export function cleanMeasurements(measurements) {
     .filter((entry) => entry.name || entry.value);
 }
 
+const gradeLabels = (sizes) => (sizes || [])
+  .map((size) => String(typeof size === "string" ? size : size?.size || "").trim())
+  .filter(Boolean);
+
+// Migração suave das medidas antigas (PR #32, sem tamanho): viram a base
+// de todos os tamanhos da grade — nada se perde e ele ajusta cada tamanho
+// depois. Se um tamanho já tem medida com o mesmo nome, a dele prevalece.
+export function expandLegacyMeasurements(measurements, sizes) {
+  const cleaned = cleanMeasurements(measurements);
+  const grade = gradeLabels(sizes);
+  if (!grade.length) return cleaned;
+  const canonical = (label) => grade.find(
+    (size) => size.toLocaleLowerCase() === String(label || "").trim().toLocaleLowerCase(),
+  );
+  const legacy = cleaned.filter((entry) => !entry.size);
+  const specific = cleaned.filter((entry) => entry.size);
+  const expanded = [];
+  grade.forEach((size) => {
+    const own = specific.filter((entry) => canonical(entry.size) === size);
+    own.forEach((entry) => expanded.push({ ...entry, size }));
+    const ownNames = new Set(own.map((entry) => entry.name.toLocaleLowerCase()));
+    legacy
+      .filter((entry) => !ownNames.has(entry.name.toLocaleLowerCase()))
+      .forEach((entry) => expanded.push({ ...entry, size }));
+  });
+  // Medida de tamanho fora da grade fica no fim (visível p/ corrigir).
+  specific
+    .filter((entry) => !canonical(entry.size))
+    .forEach((entry) => expanded.push(entry));
+  return expanded;
+}
+
 export function validateMeasurements(editing) {
+  const grade = gradeLabels(editing.sizes);
   const seen = new Set();
   for (const entry of cleanMeasurements(editing.measurements)) {
     if (!entry.name || !entry.value) {
       return "Informe o nome e o valor de cada medida do produto";
     }
-    const key = entry.name.toLocaleLowerCase();
-    if (seen.has(key)) return `Medida duplicada no produto: ${entry.name}`;
+    if (grade.length && !grade.some(
+      (size) => size.toLocaleLowerCase() === entry.size.toLocaleLowerCase(),
+    )) {
+      return `Medida ${entry.name}: o tamanho "${entry.size || "—"}" não está na grade do produto`;
+    }
+    const key = `${entry.size.toLocaleLowerCase()}|${entry.name.toLocaleLowerCase()}`;
+    if (seen.has(key)) {
+      return entry.size
+        ? `Medida duplicada no tamanho ${entry.size}: ${entry.name}`
+        : `Medida duplicada no produto: ${entry.name}`;
+    }
     seen.add(key);
   }
   return null;
 }
 
+// Nomes já usados (em qualquer tamanho), para reaproveitar com
+// autocomplete/chips ao cadastrar a mesma medida nos outros tamanhos.
+export function measurementNames(measurements) {
+  const names = [];
+  const seen = new Set();
+  cleanMeasurements(measurements).forEach((entry) => {
+    const key = entry.name.toLocaleLowerCase();
+    if (entry.name && !seen.has(key)) {
+      seen.add(key);
+      names.push(entry.name);
+    }
+  });
+  return names;
+}
+
 export function formatMeasurements(product) {
-  return cleanMeasurements(product?.measurements)
-    .map((entry) => `${entry.name}: ${entry.value} ${entry.unit}`)
-    .join(" · ");
+  const entries = expandLegacyMeasurements(product?.measurements, product?.sizes)
+    .filter((entry) => entry.name && entry.value);
+  if (!entries.length) return "";
+  const groups = [];
+  entries.forEach((entry) => {
+    let group = groups.find((item) => item.size === entry.size);
+    if (!group) {
+      group = { size: entry.size, entries: [] };
+      groups.push(group);
+    }
+    group.entries.push(entry);
+  });
+  return groups
+    .map((group) => {
+      const text = group.entries
+        .map((entry) => `${entry.name} ${entry.value} ${entry.unit}`)
+        .join(" · ");
+      return group.size ? `${group.size}: ${text}` : text;
+    })
+    .join(" | ");
 }
 
 export function validateProductGrade(editing) {

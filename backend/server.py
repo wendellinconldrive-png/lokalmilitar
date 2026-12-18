@@ -699,6 +699,7 @@ class ProductSize(BaseModel):
 
 class ProductMeasurement(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    size: str = ""  # tamanho da grade a que a medida pertence ("" = formato antigo)
     name: str = ""
     value: str = ""
     unit: str = "cm"
@@ -723,7 +724,7 @@ class Product(BaseModel):
     shelf: Optional[str] = None
     photo_url: Optional[str] = None
     sizes: List[ProductSize] = []
-    measurements: List[ProductMeasurement] = []  # medidas livres: cintura, quadril, gancho...
+    measurements: List[ProductMeasurement] = []  # medidas por tamanho: cintura do P, do M...
     linked_ids: List[str] = []  # componentes usados para montagem e desmontagem reversa
     created_at: str = Field(default_factory=now_iso)
 
@@ -1027,7 +1028,9 @@ async def _validate_catalog_extras(coll_name: str, document: dict) -> None:
     """Medidas do produto e preços por cliente, validados no servidor."""
     try:
         if coll_name == "products" and "measurements" in document:
-            document["measurements"] = normalize_measurements(document.get("measurements"))
+            document["measurements"] = normalize_measurements(
+                document.get("measurements"), document.get("sizes")
+            )
         if coll_name == "customers" and "product_prices" in document:
             product_ids = {
                 product["id"]

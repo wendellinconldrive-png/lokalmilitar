@@ -75,10 +75,31 @@ h1, h2, h3 { color: var(--title-color); }
 .font-mono { font-family: 'IBM Plex Mono', monospace; }
 .font-stencil { font-family: 'Saira Stencil One', var(--font-head); }
 
-/* Page header with olive underline */
-.lm-page-head { border-bottom: 2px solid var(--olive); padding-bottom: 10px; margin-bottom: 18px; }
-.lm-page-head h1, main h1 { font-size: 2rem; font-weight: 700; line-height: 1; color: var(--title-color); }
-.lm-page-head p { font-size: 0.85rem; color: var(--muted-text-color); margin-top: 4px; text-transform: none; }
+/* Cabeçalho da página: mesma faixa de 56px do topo da sidebar (logo),
+   com a linha inferior alinhada à borda da sidebar, e fixo no topo da
+   área de conteúdo — só a tabela/lista rola por baixo. A barra de
+   busca/filtros (.lm-toolbar) gruda logo abaixo dele; o AppLayout mede
+   as alturas reais e ajusta o `top` de cada barra (telas com duas
+   barras, como Estoque, empilham sem sobrepor). */
+.lm-page-head {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 12px;
+  min-height: 56px; margin: 0 -24px; padding: 4px 24px;
+  background: var(--system-bg-color);
+  border-bottom: 2px solid var(--olive);
+  box-shadow: 0 10px 14px -12px rgba(0,0,0,0.35);
+}
+.lm-page-head > div:first-child { min-width: 0; }
+.lm-page-head h1, main h1 { font-size: 1.65rem; font-weight: 700; line-height: 1.05; color: var(--title-color); }
+.lm-page-head p { font-size: 0.8rem; line-height: 1.25; color: var(--muted-text-color); margin-top: 2px; text-transform: none; }
+/* Espaço entre o cabeçalho fixo e o conteúdo (a barra de ferramentas
+   gruda colada nele, sem vão transparente por onde a tabela vazaria). */
+.lm-page-head + :not(.lm-toolbar) { margin-top: 16px; }
+.lm-toolbar + :not(.lm-toolbar) { margin-top: 12px; }
+@media print {
+  .lm-page-head, .lm-toolbar { position: static !important; box-shadow: none; }
+}
 
 /* Cards */
 .lokal-panel, .lm-card {
@@ -292,7 +313,16 @@ select option:checked, select option:focus, select option:hover {
 
 /* Menus, filtros e barras de ferramentas (visual profissional) */
 .lm-nav-group { padding: 6px 14px 1px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8a8f7a; }
-.lm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+/* Barra de busca/filtros/ações fixa logo abaixo do cabeçalho da página.
+   Fundo opaco para a tabela não vazar por trás ao rolar; z-index abaixo
+   da sidebar (30), da barra mobile (40) e de menus/modais (50). */
+.lm-toolbar {
+  position: sticky; top: 56px; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 0 -24px; padding: 12px 24px;
+  background: var(--system-bg-color);
+  box-shadow: 0 10px 14px -12px rgba(0,0,0,0.35);
+}
 .lm-toolbar .lm-search { flex: 1 1 220px; min-width: 0; }
 .lm-filter-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--olive); color: #fff; font-size: 11px; font-weight: 700; }
 .lm-filter-section > .lm-filter-label, .lm-filter-label { display: block; font-size: 12px; font-weight: 700; color: var(--muted-text-color); margin-bottom: 6px; }
@@ -310,6 +340,19 @@ select option:checked, select option:focus, select option:hover {
   .lokal-sidebar nav a { min-height: 44px; }
   .lm-icon-btn { width: 44px; height: 44px; }
   .lm-toolbar > .lm-btn { flex: 1 1 auto; }
+  /* No celular o título rola como antes (não cobre os cartões) e só a
+     barra de busca/filtros fica fixa, logo abaixo da barra superior. */
+  .lm-page-head {
+    position: static; min-height: 0;
+    margin: 0; padding: 0 0 10px; box-shadow: none;
+  }
+  .lm-toolbar {
+    top: 48px;
+    margin: 0 -16px; padding: 10px 16px;
+  }
+}
+@media (max-width: 640px) {
+  .lm-toolbar { margin: 0 -12px; padding: 10px 12px; }
 }
 
 /* Cartões de registro no celular (substituem as tabelas abaixo de 768px) */

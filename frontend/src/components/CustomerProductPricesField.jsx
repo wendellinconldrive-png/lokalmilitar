@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatBRL } from "@/lib/api";
 import ProductSearchSelect from "@/components/ProductSearchSelect";
+import { addRowSectionFromFocus, focusFieldByTestId, isAddRowShortcut } from "@/lib/addRowShortcut";
 
 // Lista de preços específicos deste cliente: produto + valor dele.
 // Ao criar pedido para o cliente, o item já vem com esse preço
@@ -20,6 +21,23 @@ export default function CustomerProductPricesField({ editing, setEditing }) {
   }, []);
 
   const setPrices = (next) => setEditing({ ...editing, product_prices: next });
+  const addPriceRow = () => {
+    const index = prices.length;
+    setPrices([...prices, { product_id: "", price: 0 }]);
+    focusFieldByTestId(`customer-price-product-${index}`);
+  };
+  // Ctrl+Mais dentro da lista de preços cria outra linha de preço;
+  // fora dela, nada acontece (zoom do navegador normal).
+  useEffect(() => {
+    const handleShortcut = (event) => {
+      if (!isAddRowShortcut(event)) return;
+      if (addRowSectionFromFocus(event.target)?.section !== "customer-prices") return;
+      event.preventDefault();
+      addPriceRow();
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  });
   const patchRow = (index, patch) => setPrices(
     prices.map((entry, current) => (current === index ? { ...entry, ...patch } : entry)),
   );
@@ -38,7 +56,7 @@ export default function CustomerProductPricesField({ editing, setEditing }) {
   };
 
   return (
-    <div className="space-y-2" data-testid="customer-product-prices">
+    <div className="space-y-2" data-testid="customer-product-prices" data-add-row-section="customer-prices">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-neutral-500">
           Preço de cada produto só para este cliente. No pedido, o item já
@@ -47,7 +65,7 @@ export default function CustomerProductPricesField({ editing, setEditing }) {
         <button
           type="button"
           className="lm-btn lm-btn-outline shrink-0 !px-2 !py-1 !text-xs"
-          onClick={() => setPrices([...prices, { product_id: "", price: 0 }])}
+          onClick={addPriceRow} title="Atalho: Ctrl + Mais (+) dentro da lista de preços"
           data-testid="customer-add-product-price"
         >
           <Plus size={14} /> Preço
