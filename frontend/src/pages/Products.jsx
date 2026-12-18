@@ -2,7 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "r
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL } from "@/lib/api";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search, Share2, Loader2 } from "lucide-react";
+import { Plus, Pencil, Trash2, Scissors, PackagePlus, Image as ImageIcon, Link2, Search, Share2, Loader2, Copy } from "lucide-react";
 import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,7 +17,7 @@ import {
 } from "@/lib/productStockShare";
 import { LOGO_DATA_URL } from "@/lib/logoData";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { buildProductPayload, expandLegacyMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "@/lib/productForm";
+import { buildProductPayload, copyMeasurementsFromProduct, expandLegacyMeasurements, measurementNames, measurementsSummary, validateMeasurements, validateProductGrade } from "@/lib/productForm";
 import { addRowSectionFromFocus, focusFieldByTestId, isAddRowShortcut } from "@/lib/addRowShortcut";
 import {
   measurementsShareFileName,
@@ -69,6 +69,150 @@ function ProductThumbnail({ product }) {
   return (
     <div className="w-11 h-11 rounded bg-[#E8E2D5] flex items-center justify-center overflow-hidden">
       {product.photo_url ? <img src={product.photo_url} alt={product.name} className="w-full h-full object-cover" /> : <ImageIcon size={18} className="text-neutral-500" />}
+    </div>
+  );
+}
+
+// Copiar as medidas de outro produto (ex.: fardamentos com a mesma
+// tabela): busca só produtos que têm medidas, mostra a prévia por
+// tamanho e só aplica no formulário — nada é salvo até salvar o
+// produto; cancelar a edição descarta a cópia.
+function CopyMeasurementsPanel({ editing, setEditing, products }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [notice, setNotice] = useState("");
+  const sources = products
+    .filter((product) => product.id !== editing.id)
+    .map((product) => ({ product, summary: measurementsSummary(product) }))
+    .filter(({ summary }) => summary.total > 0)
+    .filter(({ product }) => !q.trim()
+      || (product.name + " " + (product.sku || "")).toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => a.product.name.localeCompare(b.product.name, "pt-BR"));
+  const selected = sources.find(({ product }) => product.id === selectedId)
+    || products.filter((product) => product.id === selectedId)
+      .map((product) => ({ product, summary: measurementsSummary(product) }))[0];
+  const preview = selected ? copyMeasurementsFromProduct(editing, selected.product) : null;
+
+  const apply = () => {
+    if (!selected || !preview) return;
+    setEditing((e) => ({
+      ...e,
+      sizes: preview.sizesToAdd.length
+        ? [...(e.sizes || []), ...preview.sizesToAdd.map((size) => ({ size, stock: 0, stock_min: Number(e.stock_min || 0) }))]
+        : e.sizes,
+      measurements: preview.measurements,
+      _legacyMeasurementsExpanded: false,
+    }));
+    const copied = preview.copiedSizes.filter(Boolean).join(", ");
+    setNotice(
+      `Medidas copiadas de "${selected.product.name}"${copied ? ` nos tamanhos ${copied}` : ""}.`
+      + (preview.sizesToAdd.length ? ` Tamanhos ${preview.sizesToAdd.join(", ")} criados na grade com estoque 0.` : "")
+      + (preview.skippedSizes.length ? ` Sem correspondente na origem, ficaram como estavam: ${preview.skippedSizes.join(", ")}.` : "")
+      + " Confira e salve o produto para gravar.",
+    );
+    setOpen(false);
+    setSelectedId("");
+    setQ("");
+  };
+
+  return (
+    <div className="mt-3">
+      <button
+        type="button"
+        className="lm-btn lm-btn-outline !py-1.5 !px-2.5 !text-xs"
+        onClick={() => setOpen((value) => !value)}
+        data-testid="btn-copy-measurements"
+      >
+        <Copy size={14} /> Copiar medidas de outro produto
+      </button>
+      {notice && (
+        <p className="mt-2 border border-emerald-300 bg-emerald-50 p-2 text-xs text-emerald-900" data-testid="copy-measurements-notice">
+          {notice}
+        </p>
+      )}
+      {open && (
+        <div className="mt-2 border border-neutral-200 p-3" data-testid="copy-measurements-panel">
+          <input
+            className="lm-input"
+            placeholder="Buscar produto com medidas (nome ou SKU)"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            data-testid="copy-measurements-search"
+            aria-label="Buscar produto de origem das medidas"
+          />
+          <div className="mt-2 max-h-52 overflow-y-auto">
+            {sources.length === 0 && (
+              <p className="text-xs text-neutral-500">Nenhum outro produto com medidas cadastradas.</p>
+            )}
+            {sources.map(({ product, summary }) => (
+              <button
+                key={product.id}
+                type="button"
+                onClick={() => setSelectedId(product.id)}
+                className={`block w-full text-left px-2 py-2 text-sm border-b border-neutral-100 ${selectedId === product.id ? "bg-[#E8E2D5] font-semibold" : ""}`}
+                data-testid={`copy-measurements-source-${product.sku || product.id}`}
+              >
+                <span className="block truncate">{product.name}</span>
+                <span className="block text-xs font-normal text-neutral-500">
+                  {summary.groups.map((group) => `${group.size || "sem grade"}: ${group.count} medida${group.count > 1 ? "s" : ""}`).join(" · ")}
+                </span>
+              </button>
+            ))}
+          </div>
+          {selected && preview && (
+            <div className="mt-3 border-t border-neutral-200 pt-3" data-testid="copy-measurements-preview">
+              <div className="font-head text-sm">Prévia — {selected.product.name}</div>
+              <ul className="mt-1 text-xs text-neutral-600 space-y-0.5">
+                {selected.summary.groups.map((group) => (
+                  <li key={group.size || "sem-grade"}>
+                    {group.size ? `Tamanho ${group.size}` : "Sem grade"}: {group.count} medida{group.count > 1 ? "s" : ""} ({group.names.join(", ")})
+                  </li>
+                ))}
+              </ul>
+              {preview.sizesToAdd.length > 0 && (
+                <p className="mt-2 text-xs text-neutral-600">
+                  Este produto ainda não tem grade: os tamanhos {preview.sizesToAdd.join(", ")} serão criados com estoque 0.
+                </p>
+              )}
+              {preview.skippedSizes.length > 0 && (
+                <p className="mt-2 border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" data-testid="copy-measurements-skipped">
+                  Sem correspondente na origem — ficam como estão: {preview.skippedSizes.join(", ")}.
+                </p>
+              )}
+              {preview.replacedCount > 0 && (
+                <p className="mt-2 border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" data-testid="copy-measurements-replace-warning">
+                  Este produto já tem {preview.replacedCount} medida{preview.replacedCount > 1 ? "s" : ""} nos tamanhos que serão copiados — elas serão substituídas.
+                </p>
+              )}
+              {preview.copiedSizes.length === 0 && (
+                <p className="mt-2 text-xs text-red-700">Nenhum tamanho da grade deste produto existe no produto de origem.</p>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-olive !py-1.5 !px-3 !text-xs"
+                  onClick={apply}
+                  disabled={preview.copiedSizes.length === 0}
+                  data-testid="btn-apply-copy-measurements"
+                >
+                  {preview.replacedCount > 0 ? "Substituir e copiar medidas" : "Copiar medidas"}
+                </button>
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-outline !py-1.5 !px-3 !text-xs"
+                  onClick={() => { setOpen(false); setSelectedId(""); }}
+                >
+                  Cancelar
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] text-neutral-500">
+                A cópia entra só neste formulário: nada é salvo até você salvar o produto. Cancelar a edição descarta a cópia.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -876,6 +1020,7 @@ export default function Products() {
                     os tamanhos como base — ajuste o valor de cada tamanho e salve.
                   </p>
                 )}
+                <CopyMeasurementsPanel editing={editing} setEditing={setEditing} products={products} />
                 <datalist id="product-measurement-names">
                   {measurementNames(editing.measurements).map((name) => <option key={name} value={name} />)}
                 </datalist>
