@@ -34,6 +34,6 @@ describe("busca automática de CEP e distância", () => {
     const editing = { cep: "21745590", address_number: "550", address: "Rua A, 550" };
     expect(shouldCalculateDistance(editing, "21745590|550|Rua A, 550")).toBe(false);
     expect(shouldCalculateDistance({ ...editing, address: "Rua B, 550" }, "21745590|550|Rua A, 550")).toBe(true);
-    expect(shouldCalculateDistance({ ...editing, address_number: "" }, "")).toBe(false);
+    expect(shouldCalculateDistance({ ...editing, address_number: "" }, "")).toBe(true); // sem número: rua/CEP aproximado, nunca km zerado
   });
 });
