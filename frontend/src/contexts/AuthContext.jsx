@@ -48,6 +48,19 @@ export function AuthProvider({ children }) {
   const panel = appearance.panel_color;
   const theme = appearance.theme;
 
+  // Splash inicial (logo em fundo preto) sai suavemente quando a sessão
+  // resolve — online, offline pela base local ou indo para o login.
+  useEffect(() => {
+    if (user === undefined) return undefined;
+    const splash = document.getElementById("lm-splash");
+    if (!splash) return undefined;
+    splash.classList.add("lm-splash-hide");
+    document.documentElement.style.overflow = "visible";
+    document.body.style.overflow = "visible";
+    const timer = window.setTimeout(() => splash.remove(), 500);
+    return () => window.clearTimeout(timer);
+  }, [user]);
+
   useEffect(() => {
     const style = document.documentElement.style;
     for (const [name, value] of Object.entries(appearanceCssVariables(appearance))) {

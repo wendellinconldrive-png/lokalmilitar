@@ -30,7 +30,30 @@
         -->
         <title>Lokal Militar</title>
     </head>
-    <body>
+    <body style="background:#000">
+        <!-- Splash inicial: mesma imagem do protetor de tela (logo em fundo
+             preto) com "Carregando…", no lugar da estrutura em branco dos
+             primeiros segundos. O React remove ao resolver a sessão/dados
+             iniciais; se demorar (servidor acordando), avisa que está
+             conectando em vez de mostrar branco/erro. Sem scrollbar. -->
+        <style>
+          html:has(#lm-splash),body:has(#lm-splash){overflow:hidden}
+          #lm-splash{position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;overflow:hidden;transition:opacity .45s ease}
+          #lm-splash.lm-splash-hide{opacity:0;pointer-events:none}
+          #lm-splash img{width:min(560px,82vw);display:block}
+          #lm-splash .lm-splash-status{color:rgba(233,223,198,.85);font-family:system-ui,sans-serif;font-size:15px;letter-spacing:.04em;display:flex;align-items:center;gap:10px}
+          #lm-splash .lm-splash-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(233,223,198,.25);border-top-color:#8fbf3f;animation:lm-spin .8s linear infinite}
+          @keyframes lm-spin{to{transform:rotate(360deg)}}
+          @media (prefers-reduced-motion:reduce){#lm-splash{transition:none}#lm-splash .lm-splash-spin{animation:none}}
+        </style>
+        <div id="lm-splash" role="status" aria-label="Carregando o Lokal Militar">
+          <img src="%PUBLIC_URL%/icon-512.png" alt="Lokal Militar" />
+          <div class="lm-splash-status"><span class="lm-splash-spin"></span><span id="lm-splash-text">Carregando…</span></div>
+        </div>
+        <script>
+          setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='Conectando ao servidor…';},6000);
+          setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='O servidor está acordando, só um instante…';},20000);
+        </script>
         <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root"></div>
         <!--
@@ -38,7 +61,30 @@
       If you open it directly in the browser, you will see an empty page.
 
       You can add webfonts, meta tags, or analytics to this file.
-      The build step will place the bundled scripts into the <body> tag.
+      The build step will place the bundled scripts into the <body style="background:#000">
+        <!-- Splash inicial: mesma imagem do protetor de tela (logo em fundo
+             preto) com "Carregando…", no lugar da estrutura em branco dos
+             primeiros segundos. O React remove ao resolver a sessão/dados
+             iniciais; se demorar (servidor acordando), avisa que está
+             conectando em vez de mostrar branco/erro. Sem scrollbar. -->
+        <style>
+          html:has(#lm-splash),body:has(#lm-splash){overflow:hidden}
+          #lm-splash{position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;overflow:hidden;transition:opacity .45s ease}
+          #lm-splash.lm-splash-hide{opacity:0;pointer-events:none}
+          #lm-splash img{width:min(560px,82vw);display:block}
+          #lm-splash .lm-splash-status{color:rgba(233,223,198,.85);font-family:system-ui,sans-serif;font-size:15px;letter-spacing:.04em;display:flex;align-items:center;gap:10px}
+          #lm-splash .lm-splash-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(233,223,198,.25);border-top-color:#8fbf3f;animation:lm-spin .8s linear infinite}
+          @keyframes lm-spin{to{transform:rotate(360deg)}}
+          @media (prefers-reduced-motion:reduce){#lm-splash{transition:none}#lm-splash .lm-splash-spin{animation:none}}
+        </style>
+        <div id="lm-splash" role="status" aria-label="Carregando o Lokal Militar">
+          <img src="%PUBLIC_URL%/icon-512.png" alt="Lokal Militar" />
+          <div class="lm-splash-status"><span class="lm-splash-spin"></span><span id="lm-splash-text">Carregando…</span></div>
+        </div>
+        <script>
+          setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='Conectando ao servidor…';},6000);
+          setTimeout(function(){var t=document.getElementById('lm-splash-text');if(t)t.textContent='O servidor está acordando, só um instante…';},20000);
+        </script> tag.
 
       To begin the development, run `npm start` or `yarn start`.
       To create a production bundle, use `npm run build` or `yarn build`.
