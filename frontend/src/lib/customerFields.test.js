@@ -1,4 +1,4 @@
-import { buildCustomerAddress, formatCustomerCep, formatCustomerPhone } from "./customerFields";
+import { buildCustomerAddress, formatCustomerCep, formatCustomerPhone, shouldAutoLookupCep, shouldCalculateDistance } from "./customerFields";
 
 describe("customer registration field formatting", () => {
   test("formats CEP digits for display", () => {
@@ -18,5 +18,22 @@ describe("customer registration field formatting", () => {
       localidade: "Rio de Janeiro",
       uf: "RJ",
     }, "550", "21745590")).toBe("Rua Exemplo, 550, Centro, Rio de Janeiro - RJ, CEP 21745-590");
+  });
+});
+
+describe("busca automática de CEP e distância", () => {
+  test("dispara ao completar 8 dígitos, uma vez por CEP", () => {
+    expect(shouldAutoLookupCep("2174559", null, null)).toBe(false);
+    expect(shouldAutoLookupCep("21745590", null, null)).toBe(true);
+    expect(shouldAutoLookupCep("21745-590", "21745590", null)).toBe(false);
+    expect(shouldAutoLookupCep("21745590", null, "21745590")).toBe(false);
+    expect(shouldAutoLookupCep("20000000", "21745590", null)).toBe(true);
+  });
+
+  test("recalcula ao editar endereço de cadastro existente", () => {
+    const editing = { cep: "21745590", address_number: "550", address: "Rua A, 550" };
+    expect(shouldCalculateDistance(editing, "21745590|550|Rua A, 550")).toBe(false);
+    expect(shouldCalculateDistance({ ...editing, address: "Rua B, 550" }, "21745590|550|Rua A, 550")).toBe(true);
+    expect(shouldCalculateDistance({ ...editing, address_number: "" }, "")).toBe(false);
   });
 });

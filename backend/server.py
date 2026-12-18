@@ -378,6 +378,18 @@ async def _prepare_trip(doc: dict) -> dict:
             "destination_type": doc["destination_type"],
             "destination_id": doc["destination_id"],
         }]
+    for field, label in (("km", "quilometragem"), ("amount", "outros gastos"),
+                         ("daily_allowance", "diária"), ("avg_consumption", "consumo médio")):
+        raw = doc.get(field)
+        if raw in (None, ""):
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(400, f"Informe um valor válido para {label}") from error
+        if not math.isfinite(value) or value < 0:
+            raise HTTPException(400, f"O valor de {label} deve ser não negativo")
+        doc[field] = value
     resolved_destinations = []
     route_stops = []
     destination_names = []
@@ -391,6 +403,7 @@ async def _prepare_trip(doc: dict) -> dict:
         if not destination:
             raise HTTPException(404, "Cliente ou fornecedor não encontrado")
         distance = max(float(destination.get("distance_km") or 0), 0)
+        round_trip = max(float(destination.get("round_trip_km") or 0), 0)
         name = destination.get("name") or "Destino"
         address = destination.get("address") or name
         resolved_destinations.append({
@@ -398,7 +411,9 @@ async def _prepare_trip(doc: dict) -> dict:
             "destination_id": destination_id,
             "name": name,
             "address": address,
+            "cep": destination.get("cep"),
             "distance_km": distance,
+            "round_trip_km": round_trip,
         })
         destination_names.append(name)
         route_stops.append(address)
@@ -407,7 +422,13 @@ async def _prepare_trip(doc: dict) -> dict:
         first_destination = resolved_destinations[0]
         doc["destination_type"] = first_destination["destination_type"]
         doc["destination_id"] = first_destination["destination_id"]
-        doc["km"] = sum(stop["distance_km"] * 2 for stop in resolved_destinations)
+        circuit_km = await _trip_circuit_km(resolved_destinations)
+        if circuit_km is None:
+            circuit_km = sum(
+                stop["round_trip_km"] or stop["distance_km"] * 2
+                for stop in resolved_destinations
+            )
+        doc["km"] = round(circuit_km, 2)
         doc["route"] = "Depósito → " + " → ".join(route_stops) + " → Depósito"
         doc["description"] = doc.get("description") or f"Viagem até {', '.join(destination_names)}"
 
@@ -468,8 +489,9 @@ async def _prepare_trip(doc: dict) -> dict:
         if not math.isfinite(fillup_price) or fillup_price < 0 or not math.isfinite(amount) or amount < 0:
             raise HTTPException(400, "Os valores dos abastecimentos devem ser não negativos")
         quantity = round(amount / fillup_price, 2) if fillup_price > 0 else 0
-        fuel_quantities.setdefault(fuel_type, {"quantity": 0, "unit": fillup_unit})
+        fuel_quantities.setdefault(fuel_type, {"quantity": 0, "unit": fillup_unit, "amount": 0})
         fuel_quantities[fuel_type]["quantity"] = round(fuel_quantities[fuel_type]["quantity"] + quantity, 2)
+        fuel_quantities[fuel_type]["amount"] = round(fuel_quantities[fuel_type]["amount"] + amount, 2)
         fuelings.append({
             "amount": amount,
             "price_per_unit": fillup_price,
@@ -538,6 +560,15 @@ async def _prepare_trip(doc: dict) -> dict:
             })
         doc["tolls"] = tolls
         doc["toll_cost"] = round(sum(toll["amount"] for toll in tolls), 2)
+    # Fechamento: combustíveis (todos) + pedágios + diária + outros = total.
+    doc["total_cost"] = round(
+        float(doc.get("fuel_cost") or 0)
+        + float(doc.get("toll_cost") or 0)
+        + float(doc.get("daily_allowance") or 0)
+        + float(doc.get("amount") or 0),
+        2,
+    )
+    doc["cost_per_km"] = round(doc["total_cost"] / km, 2) if km > 0 else 0
     return doc
 
 async def _prepare_maintenance(doc: dict) -> dict:
@@ -640,6 +671,7 @@ class Supplier(BaseModel):
     address_number: Optional[str] = None
     address: Optional[str] = None
     distance_km: float = 0
+    round_trip_km: float = 0
     notes: Optional[str] = None
     created_at: str = Field(default_factory=now_iso)
 
@@ -678,6 +710,7 @@ class Customer(BaseModel):
     address_number: Optional[str] = None
     address: Optional[str] = None
     distance_km: float = 0
+    round_trip_km: float = 0
     signature: Optional[str] = None
     sizes_fit: Optional[str] = None
     total_spent: float = 0
@@ -686,6 +719,14 @@ class Customer(BaseModel):
 class CustomerDistanceInput(BaseModel):
     address: str = Field(min_length=3, max_length=500)
     cep: str = Field(min_length=8, max_length=9)
+    logradouro: Optional[str] = Field(default=None, max_length=200)
+    bairro: Optional[str] = Field(default=None, max_length=120)
+    localidade: Optional[str] = Field(default=None, max_length=120)
+    uf: Optional[str] = Field(default=None, max_length=2)
+    address_number: Optional[str] = Field(default=None, max_length=30)
+
+class DeliveryRouteInput(BaseModel):
+    order_ids: List[str] = Field(default_factory=list, max_length=50)
 
 class OrderItem(BaseModel):
     product_id: str
@@ -848,6 +889,8 @@ class Expense(BaseModel):
     fuel_price_per_unit: float = 0
     fuel_quantities: dict = Field(default_factory=dict)
     fuel_consumption_by_type: dict = Field(default_factory=dict)
+    total_cost: float = 0
+    cost_per_km: float = 0
     km: float = 0
     odometer_km: Optional[float] = None
     day_close_date: Optional[str] = None
@@ -929,6 +972,7 @@ class Vendor(BaseModel):
     address_number: Optional[str] = None
     address: Optional[str] = None
     distance_km: float = 0
+    round_trip_km: float = 0
     signature: Optional[str] = None
     created_at: str = Field(default_factory=now_iso)
 
@@ -1455,9 +1499,19 @@ async def delete_user(uid: str, request: Request, user: dict = Depends(require_a
 _nominatim_lock = threading.Lock()
 _nominatim_last_request = 0.0
 
-@lru_cache(maxsize=256)
-def _geocode_address(address: str):
+def _format_cep(cep: str) -> str:
+    digits = "".join(character for character in str(cep or "") if character.isdigit())
+    return f"{digits[:5]}-{digits[5:]}" if len(digits) == 8 else digits
+
+@lru_cache(maxsize=512)
+def _geocode_query(params_json: str):
+    """Consulta o Nominatim (estruturada ou texto livre).
+
+    Retorna (lat, lon, display_name) ou None quando nada é localizado.
+    Erros de rede/serviço viram HTTPException 503/502.
+    """
     global _nominatim_last_request
+    params = json.loads(params_json)
     with _nominatim_lock:
         wait = 1.0 - (time.monotonic() - _nominatim_last_request)
         if wait > 0:
@@ -1465,7 +1519,7 @@ def _geocode_address(address: str):
         try:
             response = requests.get(
                 "https://nominatim.openstreetmap.org/search",
-                params={"q": address, "format": "jsonv2", "limit": 1, "countrycodes": "br"},
+                params={**params, "format": "jsonv2", "limit": 1, "countrycodes": "br"},
                 headers={"User-Agent": "LokalMilitar/1.0 (customer address distance lookup)"},
                 timeout=10,
             )
@@ -1477,13 +1531,62 @@ def _geocode_address(address: str):
             raise HTTPException(503, "Serviço de localização indisponível") from error
         except ValueError as error:
             raise HTTPException(502, "Resposta inválida do serviço de localização") from error
-
     if not results:
-        raise HTTPException(404, "Não foi possível localizar este endereço")
+        return None
     try:
-        return float(results[0]["lat"]), float(results[0]["lon"])
+        return (
+            float(results[0]["lat"]),
+            float(results[0]["lon"]),
+            str(results[0].get("display_name") or ""),
+        )
     except (KeyError, TypeError, ValueError) as error:
         raise HTTPException(502, "Coordenadas inválidas no serviço de localização") from error
+
+def _geocode_address(address: str):
+    result = _geocode_query(json.dumps({"q": address}, sort_keys=True))
+    if result is None:
+        raise HTTPException(404, "Não foi possível localizar este endereço")
+    return result[0], result[1]
+
+def _destination_geocode_attempts(address: str, cep: str, parts: dict = None):
+    """Consultas de reserva, da mais precisa para a mais genérica."""
+    parts = parts or {}
+    attempts = []
+    street = (parts.get("logradouro") or "").strip()
+    number = str(parts.get("address_number") or "").strip()
+    city = (parts.get("localidade") or "").strip()
+    state = (parts.get("uf") or "").strip()
+    if street and city:
+        structured = {
+            "street": f"{number} {street}".strip(),
+            "city": city,
+            "postalcode": _format_cep(cep),
+            "country": "Brasil",
+        }
+        if state:
+            structured["state"] = state
+        attempts.append(structured)
+    attempts.append({"q": _build_destination_geocoding_address(address, cep)})
+    if street and city:
+        attempts.append({"q": ", ".join(
+            part for part in (street, parts.get("bairro"), city, state, f"CEP {_format_cep(cep)}", "Brasil") if part
+        )})
+    attempts.append({"postalcode": _format_cep(cep), "country": "Brasil"})
+    seen = set()
+    unique = []
+    for attempt in attempts:
+        key = json.dumps(attempt, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            unique.append(attempt)
+    return unique
+
+def _geocode_destination(address: str, cep: str, parts: dict = None):
+    for attempt in _destination_geocode_attempts(address, cep, parts):
+        result = _geocode_query(json.dumps(attempt, sort_keys=True))
+        if result is not None:
+            return result
+    raise HTTPException(404, "Não foi possível localizar este endereço")
 
 def _build_destination_geocoding_address(address: str, cep: str) -> str:
     cep_pattern = "".join(f"{digit}-?" for digit in cep)
@@ -1494,10 +1597,42 @@ def _build_destination_geocoding_address(address: str, cep: str) -> str:
         flags=re.IGNORECASE,
     )
     address_without_cep = re.sub(r"\s*,\s*", ", ", address_without_cep).strip(" ,")
-    return ", ".join(part for part in (address_without_cep, f"CEP {cep}", "Brasil") if part)
+    return ", ".join(
+        part for part in (address_without_cep, f"CEP {_format_cep(cep)}", "Brasil") if part
+    )
 
-def _build_depot_geocoding_address() -> str:
-    return f"{DEFAULT_DEPOT_ADDRESS}, Rio de Janeiro, RJ, Brasil"
+def _build_depot_geocoding_address(depot_address: str = None) -> str:
+    address = (depot_address or "").strip() or DEFAULT_DEPOT_ADDRESS
+    if "brasil" in address.lower():
+        return address
+    if "rio de janeiro" in address.lower():
+        return f"{address}, Brasil"
+    return f"{address}, Rio de Janeiro, RJ, Brasil"
+
+async def _depot_address() -> str:
+    """Origem do cálculo: endereço da Empresa nas Configurações.
+
+    Cai para a constante histórica quando o campo está vazio.
+    """
+    try:
+        settings = await db.settings.find_one({"id": "singleton"}, {"_id": 0, "address": 1})
+    except Exception:
+        settings = None
+    address = str((settings or {}).get("address") or "").strip()
+    return address or DEFAULT_DEPOT_ADDRESS
+
+def _geocode_depot(depot_address: str):
+    # "LOJA H" e complementos parecidos deslocam o ponto; tenta sem eles.
+    simplified = re.sub(r",?\s*LOJA\s+\w+", "", depot_address, flags=re.IGNORECASE).strip(" ,")
+    for candidate in dict.fromkeys([simplified, depot_address, DEFAULT_DEPOT_ADDRESS]):
+        if not candidate:
+            continue
+        result = _geocode_query(json.dumps(
+            {"q": _build_depot_geocoding_address(candidate)}, sort_keys=True
+        ))
+        if result is not None:
+            return result
+    raise HTTPException(404, "Não foi possível localizar o endereço do depósito")
 
 async def _geocode_for_distance(address: str, description: str):
     try:
@@ -1509,6 +1644,104 @@ async def _geocode_for_distance(address: str, description: str):
             404,
             f"Não foi possível localizar {description}. Confira o endereço e o CEP.",
         ) from error
+
+def _osrm_request(service: str, coordinates, params: dict):
+    joined = ";".join(f"{lon},{lat}" for lat, lon in coordinates)
+    try:
+        response = requests.get(
+            f"https://router.project-osrm.org/{service}/v1/driving/{joined}",
+            params=params,
+            timeout=20,
+        )
+        response.raise_for_status()
+        return response.json()
+    except RequestException as error:
+        raise HTTPException(503, "Serviço de cálculo de rotas indisponível") from error
+    except ValueError as error:
+        raise HTTPException(502, "Resposta inválida ao calcular a rota") from error
+
+def _osrm_route_legs_km(coordinates):
+    """Distância de cada trecho (km) na ordem dada, via OSRM route."""
+    data = _osrm_request("route", coordinates, {"overview": "false", "steps": "false"})
+    routes = data.get("routes", [])
+    if data.get("code") != "Ok" or not routes:
+        raise HTTPException(404, "Não foi possível calcular uma rota para este endereço")
+    try:
+        legs = [float(leg["distance"]) / 1000 for leg in routes[0]["legs"]]
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(502, "Distância inválida na resposta do serviço de rotas") from error
+    if len(legs) != len(coordinates) - 1 or any(
+        not math.isfinite(leg) or leg < 0 for leg in legs
+    ):
+        raise HTTPException(502, "Distância inválida na resposta do serviço de rotas")
+    return legs
+
+async def _trip_circuit_km(resolved_destinations):
+    """Circuito real depósito → destinos (na ordem) → depósito.
+
+    Retorna None (para cair na soma ida-e-volta cadastrada) quando algum
+    destino não tem endereço/CEP localizável ou o serviço de rotas falha:
+    salvar a viagem não pode depender do OSRM público.
+    """
+    try:
+        depot = await asyncio.to_thread(_geocode_depot, await _depot_address())
+        coordinates = [(depot[0], depot[1])]
+        for stop in resolved_destinations:
+            cep = "".join(c for c in str(stop.get("cep") or "") if c.isdigit())
+            if len(cep) != 8 or not stop.get("address"):
+                return None
+            located = await asyncio.to_thread(
+                _geocode_destination, stop["address"], cep, {}
+            )
+            coordinates.append((located[0], located[1]))
+        coordinates.append(coordinates[0])
+        legs = await asyncio.to_thread(_osrm_route_legs_km, coordinates)
+        return sum(legs)
+    except HTTPException:
+        return None
+
+def _nearest_neighbor_order(matrix):
+    """Ordem das paradas (índices 1..n) por vizinho mais próximo + 2-opt.
+
+    matrix[i][j] = km de i para j; índice 0 é o depósito (início e fim).
+    """
+    remaining = set(range(1, len(matrix)))
+    order = []
+    current = 0
+    while remaining:
+        nxt = min(remaining, key=lambda node: matrix[current][node])
+        order.append(nxt)
+        remaining.remove(nxt)
+        current = nxt
+    def total(candidate):
+        path = [0, *candidate, 0]
+        return sum(matrix[path[i]][path[i + 1]] for i in range(len(path) - 1))
+    improved = True
+    while improved:
+        improved = False
+        for i in range(len(order) - 1):
+            for j in range(i + 1, len(order)):
+                candidate = order[:i] + list(reversed(order[i:j + 1])) + order[j + 1:]
+                if total(candidate) < total(order) - 1e-9:
+                    order = candidate
+                    improved = True
+    return order
+
+def _order_from_trip_waypoints(waypoints, stop_count: int):
+    """Índices das paradas (1..n) na ordem otimizada do OSRM trip.
+
+    waypoints[0] é o depósito; cada waypoint traz waypoint_index, a posição
+    dele na rota otimizada.
+    """
+    indexed = []
+    for position, waypoint in enumerate(waypoints[1:stop_count + 1], start=1):
+        try:
+            indexed.append((int(waypoint["waypoint_index"]), position))
+        except (KeyError, TypeError, ValueError):
+            return None
+    if sorted(position for _, position in indexed) != list(range(1, stop_count + 1)):
+        return None
+    return [position for _, position in sorted(indexed)]
 
 @api.get("/customers/cep/{cep}")
 async def lookup_customer_cep(cep: str, user: dict = Depends(get_current_user)):
@@ -1540,35 +1773,155 @@ async def calculate_customer_distance(payload: CustomerDistanceInput, user: dict
     cep = "".join(character for character in payload.cep if character.isdigit())
     if len(cep) != 8:
         raise HTTPException(400, "Informe um CEP válido com 8 dígitos")
-    destination_address = _build_destination_geocoding_address(payload.address, cep)
-    origin, destination = await asyncio.gather(
-        _geocode_for_distance(_build_depot_geocoding_address(), "o endereço do depósito"),
-        _geocode_for_distance(destination_address, "o endereço informado"),
-    )
-    coordinates = f"{origin[1]},{origin[0]};{destination[1]},{destination[0]}"
+    parts = {
+        "logradouro": payload.logradouro,
+        "bairro": payload.bairro,
+        "localidade": payload.localidade,
+        "uf": payload.uf,
+        "address_number": payload.address_number,
+    }
+    depot_address = await _depot_address()
     try:
-        response = await asyncio.to_thread(
-            requests.get,
-            f"https://router.project-osrm.org/route/v1/driving/{coordinates}",
-            params={"overview": "false", "steps": "false"},
-            timeout=15,
+        origin, destination = await asyncio.gather(
+            asyncio.to_thread(_geocode_depot, depot_address),
+            asyncio.to_thread(_geocode_destination, payload.address, cep, parts),
         )
-        response.raise_for_status()
-        route_data = response.json()
-    except RequestException as error:
-        raise HTTPException(503, "Serviço de cálculo de rotas indisponível") from error
-    except ValueError as error:
-        raise HTTPException(502, "Resposta inválida ao calcular a rota") from error
-    routes = route_data.get("routes", [])
-    if route_data.get("code") != "Ok" or not routes:
-        raise HTTPException(404, "Não foi possível calcular uma rota para este endereço")
-    try:
-        distance_km = float(routes[0]["distance"]) / 1000
-    except (KeyError, TypeError, ValueError) as error:
-        raise HTTPException(502, "Distância inválida na resposta do serviço de rotas") from error
-    if not math.isfinite(distance_km) or distance_km < 0:
-        raise HTTPException(502, "Distância inválida na resposta do serviço de rotas")
-    return {"distance_km": round(distance_km, 1)}
+    except HTTPException as error:
+        if error.status_code == 404:
+            raise HTTPException(
+                404,
+                "Não foi possível localizar o endereço informado. Confira o endereço e o CEP.",
+            ) from error
+        raise
+    # Ida e volta de verdade numa chamada: depósito → destino → depósito.
+    legs = await asyncio.to_thread(
+        _osrm_route_legs_km,
+        [(origin[0], origin[1]), (destination[0], destination[1]), (origin[0], origin[1])],
+    )
+    return {
+        # distance_km segue sendo a ida (compatível com o cadastro atual).
+        "distance_km": round(legs[0], 2),
+        "one_way_km": round(legs[0], 2),
+        "return_km": round(legs[1], 2),
+        "round_trip_km": round(legs[0] + legs[1], 2),
+        "located_address": destination[2],
+    }
+
+@api.post("/orders/delivery-route")
+async def suggest_delivery_route(payload: DeliveryRouteInput, user: dict = Depends(get_current_user)):
+    """Ordem sugerida das entregas do dia: depósito → paradas → depósito.
+
+    Não altera nenhum pedido; só ordena. Pedidos sem endereço localizável
+    voltam em `unlocated`, sem quebrar a sugestão dos demais.
+    """
+    order_ids = list(dict.fromkeys(payload.order_ids))[:50]
+    if not order_ids:
+        raise HTTPException(400, "Informe os pedidos de entrega")
+    orders = await db.orders.find({"id": {"$in": order_ids}}, {"_id": 0}).to_list(50)
+    orders_by_id = {order["id"]: order for order in orders}
+    # Agrupa pedidos do mesmo cliente/endereço numa parada só.
+    groups = {}
+    unlocated = []
+    for order_id in order_ids:
+        order = orders_by_id.get(order_id)
+        if not order:
+            unlocated.append({"order_id": order_id, "order_number": None,
+                              "customer_name": "", "reason": "Pedido não encontrado"})
+            continue
+        customer = None
+        if order.get("customer_id"):
+            customer = await db.customers.find_one({"id": order["customer_id"]}, {"_id": 0})
+        address = (customer or {}).get("address") or ""
+        cep = "".join(c for c in str((customer or {}).get("cep") or "") if c.isdigit())
+        name = order.get("customer_name") or (customer or {}).get("name") or "Cliente"
+        if not address or len(cep) != 8:
+            unlocated.append({
+                "order_id": order_id,
+                "order_number": order.get("number"),
+                "customer_name": name,
+                "reason": "Cliente sem endereço/CEP cadastrado",
+            })
+            continue
+        key = order.get("customer_id") or f"{address}|{cep}"
+        group = groups.setdefault(key, {
+            "customer_name": name, "address": address, "cep": cep, "orders": [],
+        })
+        group["orders"].append({"order_id": order_id, "order_number": order.get("number")})
+    stops = list(groups.values())
+    if not stops:
+        return {"stops": [], "total_km": 0, "return_leg_km": 0, "unlocated": unlocated}
+    depot = await asyncio.to_thread(_geocode_depot, await _depot_address())
+    coordinates = [(depot[0], depot[1])]
+    located_stops = []
+    for stop in stops:
+        try:
+            located = await asyncio.to_thread(
+                _geocode_destination, stop["address"], stop["cep"], {}
+            )
+        except HTTPException:
+            for item in stop["orders"]:
+                unlocated.append({
+                    **item, "customer_name": stop["customer_name"],
+                    "reason": "Endereço não localizado no mapa",
+                })
+            continue
+        located_stops.append({**stop, "located_address": located[2]})
+        coordinates.append((located[0], located[1]))
+    if not located_stops:
+        return {"stops": [], "total_km": 0, "return_leg_km": 0, "unlocated": unlocated}
+    order = None
+    legs = None
+    if len(located_stops) == 1:
+        order = [1]
+    else:
+        try:
+            trip = await asyncio.to_thread(
+                _osrm_request, "trip", coordinates,
+                {"source": "first", "destination": "first", "roundtrip": "true",
+                 "overview": "false", "steps": "false"},
+            )
+            if trip.get("code") == "Ok" and trip.get("trips"):
+                order = _order_from_trip_waypoints(
+                    trip.get("waypoints") or [], len(located_stops)
+                )
+                if order is not None:
+                    legs = [float(leg["distance"]) / 1000 for leg in trip["trips"][0]["legs"]]
+        except (HTTPException, KeyError, TypeError, ValueError):
+            order, legs = None, None
+    if order is None:
+        # Reserva: matriz de distâncias do OSRM + vizinho mais próximo/2-opt.
+        table = await asyncio.to_thread(
+            _osrm_request, "table", coordinates, {"annotations": "distance"}
+        )
+        if table.get("code") != "Ok" or not table.get("distances"):
+            raise HTTPException(404, "Não foi possível calcular a rota das entregas")
+        matrix = [[float(value or 0) / 1000 for value in row] for row in table["distances"]]
+        order = _nearest_neighbor_order(matrix)
+        path = [0, *order, 0]
+        legs = [matrix[path[i]][path[i + 1]] for i in range(len(path) - 1)]
+    if legs is None or len(legs) != len(order) + 1:
+        path_coordinates = [coordinates[0]] + [coordinates[i] for i in order] + [coordinates[0]]
+        legs = await asyncio.to_thread(_osrm_route_legs_km, path_coordinates)
+    result_stops = []
+    cumulative = 0.0
+    for position, stop_index in enumerate(order, start=1):
+        stop = located_stops[stop_index - 1]
+        cumulative += legs[position - 1]
+        result_stops.append({
+            "position": position,
+            "customer_name": stop["customer_name"],
+            "address": stop["address"],
+            "located_address": stop["located_address"],
+            "orders": stop["orders"],
+            "leg_km": round(legs[position - 1], 2),
+            "cumulative_km": round(cumulative, 2),
+        })
+    return {
+        "stops": result_stops,
+        "return_leg_km": round(legs[-1], 2),
+        "total_km": round(sum(legs), 2),
+        "unlocated": unlocated,
+    }
 
 api.include_router(make_crud("categories", Category))
 api.include_router(make_crud("size_grids", SizeGrid))
@@ -3802,6 +4155,7 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
     if delivery_type == "ENTREGA":
         customer = await db.customers.find_one({"id": order.get("customer_id")}, {"_id": 0}) if order.get("customer_id") else None
         distance = max(float((customer or {}).get("distance_km") or 0), 0)
+        round_trip = max(float((customer or {}).get("round_trip_km") or 0), 0)
         trip = {
             "id": new_id(),
             "type": "VIAGEM",
@@ -3810,7 +4164,7 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
             "quantity": 0,
             "remaining_quantity": 0,
             "date": now_iso(),
-            "km": distance * 2,
+            "km": round(round_trip or distance * 2, 2),
             "route": f"Depósito → {(customer or {}).get('address') or order.get('customer_name') or 'Cliente'} → Depósito",
             "destination_type": "cliente" if customer else None,
             "destination_id": customer.get("id") if customer else None,
