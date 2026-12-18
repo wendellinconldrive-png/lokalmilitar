@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { CrudPage } from "@/components/CrudPage";
 import { api, formatBRL, formatDateShort } from "@/lib/api";
+import { tripFuelBreakdown, tripTotalCost } from "@/lib/tripReport";
 import { toast } from "sonner";
 import { Printer } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -136,6 +137,7 @@ const recalculateTrip = (trip, changes = {}) => {
     const unit = fuelType === "GNV" ? "m³" : "L";
     quantities[fuelType] = {
       quantity: (quantities[fuelType]?.quantity || 0) + quantity,
+      amount: (quantities[fuelType]?.amount || 0) + Number(fillup.amount || 0),
       unit,
     };
     return quantities;
@@ -177,7 +179,7 @@ const recalculateTrip = (trip, changes = {}) => {
     fuel_quantity: Math.round(quantity * 100) / 100,
     fuel_quantities: Object.fromEntries(Object.entries(fuelQuantities).map(([fuel, value]) => [
       fuel,
-      { ...value, quantity: Math.round(value.quantity * 100) / 100 },
+      { ...value, quantity: Math.round(value.quantity * 100) / 100, amount: Math.round((value.amount || 0) * 100) / 100 },
     ])),
     estimated_fuel_quantity: estimatedQuantity,
     fuel_consumption_by_type: fuelConsumptionByType,
@@ -188,13 +190,9 @@ const recalculateTrip = (trip, changes = {}) => {
     toll_cost: Math.round(tollCost * 100) / 100,
   };
 };
-const formatTripFuelQuantities = (trip) => {
-  const quantities = Object.entries(trip.fuel_quantities || {});
-  if (quantities.length) {
-    return quantities.map(([fuel, value]) => `${fuel}: ${value.quantity} ${value.unit}`).join(" · ");
-  }
-  return `${Number(trip.fuel_quantity ?? trip.fuel_liters ?? 0)} ${trip.fuel_quantity_unit || (trip.fuel_type === "GNV" ? "m³" : "L")}`;
-};
+const formatTripFuelQuantities = (trip) => tripFuelBreakdown(trip)
+  .map((item) => `${item.fuel}: ${item.quantity} ${item.unit}${item.amount ? ` (${formatBRL(item.amount)})` : ""}`)
+  .join(" · ") || "—";
 const printTripReport = (trip) => {
   const printWindow = window.open("", "_blank");
   if (!printWindow) {
@@ -226,7 +224,11 @@ const printTripReport = (trip) => {
         headers: ["Item", "Valor"],
         aligns: ["left", "right"],
         rows: [
-          [`Combustível (${formatTripFuelQuantities(trip)})`, formatBRL(trip.fuel_cost)],
+          ...tripFuelBreakdown(trip).map((item) => [
+            `Combustível — ${item.fuel}: ${item.quantity} ${item.unit}`,
+            formatBRL(item.amount),
+          ]),
+          ...(tripFuelBreakdown(trip).length ? [] : [["Combustível", formatBRL(trip.fuel_cost)]]),
           ["Pedágios", formatBRL(trip.toll_cost)],
           ["Diária", formatBRL(trip.daily_allowance)],
           ["Outros gastos", formatBRL(trip.amount)],
@@ -289,7 +291,7 @@ function TripDestinationsField({ editing, setEditing, customers, suppliers }) {
     const distance = nextDestinations.reduce((sum, stop) => {
       const source = stop.destination_type === "fornecedor" ? suppliers : customers;
       const entry = source.find((item) => item.id === stop.destination_id);
-      return sum + Number(entry?.distance_km || 0) * 2;
+      return sum + (Number(entry?.round_trip_km || 0) || Number(entry?.distance_km || 0) * 2);
     }, 0);
     const routeStops = nextDestinations.map((stop) => {
       const source = stop.destination_type === "fornecedor" ? suppliers : customers;
@@ -646,24 +648,12 @@ export function Viagens() {
       const totalExpenses = sumValues(trips, tripTotal);
       const vehicleName = (trip) => trip.vehicle_name || vehicles.find((vehicle) => vehicle.id === trip.vehicle_id)?.name || "Sem veículo";
       const byVehicle = summarizeBy(trips, vehicleName, tripTotal);
-      const fuelRows = trips.flatMap((trip) => {
-        if ((trip.fuelings || []).length) {
-          return trip.fuelings.map((fueling) => ({
-            fuel: fueling.fuel_type || trip.fuel_type || "Combustível",
-            amount: Number(fueling.amount || 0),
-            quantity: Number(fueling.quantity || 0),
-            unit: fueling.unit || ((fueling.fuel_type || trip.fuel_type) === "GNV" ? "m³" : "L"),
-          }));
-        }
-        return Number(trip.fuel_cost || 0)
-          ? [{
-            fuel: trip.fuel_type || "Combustível",
-            amount: Number(trip.fuel_cost || 0),
-            quantity: Number(trip.fuel_quantity ?? trip.fuel_liters ?? 0),
-            unit: trip.fuel_quantity_unit || (trip.fuel_type === "GNV" ? "m³" : "L"),
-          }]
-          : [];
-      });
+      const fuelRows = trips.flatMap((trip) => tripFuelBreakdown(trip).map((item) => ({
+        fuel: item.fuel,
+        amount: Number(item.amount || 0),
+        quantity: Number(item.quantity || 0),
+        unit: item.unit,
+      })));
       const byFuel = summarizeBy(fuelRows, (row) => row.fuel, (row) => row.amount);
       const endLabel = new Date(new Date(`${range.end}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10).split("-").reverse().join("/");
       printWindow.document.write(buildReportHtml({
@@ -710,7 +700,7 @@ export function Viagens() {
             rows: trips.map((trip) => [
               String(trip.date || "").slice(0, 10).split("-").reverse().join("/"),
               trip.description, trip.route, vehicleName(trip),
-              trip.fuel_type || "—", formatTripFuelQuantities(trip),
+              tripFuelBreakdown(trip).map((item) => item.fuel).join(" + ") || "—", formatTripFuelQuantities(trip),
               Number(trip.km || 0).toLocaleString("pt-BR"),
               formatBRL(trip.fuel_cost), formatBRL(trip.toll_cost),
               formatBRL(trip.daily_allowance), formatBRL(tripTotal(trip)),
