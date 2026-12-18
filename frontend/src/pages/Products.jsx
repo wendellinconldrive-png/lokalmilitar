@@ -17,10 +17,11 @@ import {
 } from "@/lib/productStockShare";
 import { LOGO_DATA_URL } from "@/lib/logoData";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { buildProductPayload, expandLegacyMeasurements, formatMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "@/lib/productForm";
+import { buildProductPayload, expandLegacyMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "@/lib/productForm";
 import { addRowSectionFromFocus, focusFieldByTestId, isAddRowShortcut } from "@/lib/addRowShortcut";
 import {
   measurementsShareFileName,
+  measurementsShareLayout,
   measurementsShareList,
   measurementsShareMessage,
   measurementsShareTable,
@@ -261,43 +262,48 @@ function ProductStockShareCard({ product, includePhoto, generatedAt, captureRef 
 // acima do nome, somente o nome do produto e nada de preço/custo.
 function ProductMeasurementsShareCard({ product, includePhoto, captureRef }) {
   const { names, rows } = measurementsShareTable(product);
-  const valueFontSize = names.length > 3 ? 22 : 27;
+  const layout = measurementsShareLayout(names, rows);
+  const cellBorder = (index) => (index === 0 ? "none" : "1px solid #e3ddcf");
   return (
     <div
       ref={captureRef}
       style={{
-        width: 720, boxSizing: "border-box", background: "#FBF9F4", color: "#1c1c1c",
-        fontFamily: "Arial, Helvetica, sans-serif", padding: "0 0 40px",
+        width: layout.width, boxSizing: "border-box", background: "#FBF9F4", color: "#1c1c1c",
+        fontFamily: "Arial, Helvetica, sans-serif", padding: "0 0 32px",
       }}
     >
-      <div style={{ background: "#111111", padding: "24px 48px" }}>
-        <img src={LOGO_DATA_URL} alt="Lokal Militar" style={{ width: "80%", display: "block", margin: "0 auto" }} />
+      <div style={{ background: "#111111", padding: "16px 48px" }}>
+        <img src={LOGO_DATA_URL} alt="Lokal Militar" style={{ width: 420, maxWidth: "55%", display: "block", margin: "0 auto" }} />
       </div>
-      <div style={{ padding: "32px 48px 0" }}>
-        <div style={{ fontSize: 19, color: "#555555", marginBottom: 6 }}>Medidas do produto</div>
-        <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1.15 }}>{product.name}</div>
+      <div style={{ padding: "24px 48px 0" }}>
+        <div style={{ fontSize: 19, color: "#555555", marginBottom: 4 }}>Medidas do produto</div>
+        <div style={{ fontSize: 38, fontWeight: 800, lineHeight: 1.12 }}>{product.name}</div>
         {includePhoto && product.photo_url && (
           <img
             src={product.photo_url}
             alt=""
             crossOrigin="anonymous"
-            style={{ width: "100%", height: 380, objectFit: "cover", borderRadius: 16, marginTop: 28, display: "block" }}
+            style={{ width: "100%", height: 200, objectFit: "cover", borderRadius: 16, marginTop: 20, display: "block" }}
           />
         )}
-        <div style={{ marginTop: 34, border: "2px solid #4B5320", borderRadius: 16, overflow: "hidden", background: "#ffffff" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <div style={{ marginTop: 24, border: "2px solid #4B5320", borderRadius: 16, overflow: "hidden", background: "#ffffff" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+            <colgroup>
+              <col style={{ width: layout.sizeColumnWidth }} />
+              {names.map((name) => <col key={name} style={{ width: layout.measureColumnWidth }} />)}
+            </colgroup>
             <thead>
               <tr style={{ background: "#111111", color: "#E9DFC6" }}>
-                <th style={{ padding: "16px 20px", fontSize: 21, textAlign: "left" }}>Tamanho</th>
+                <th style={{ padding: `14px ${layout.cellPaddingX}px`, fontSize: layout.headerFontSize, textAlign: "left", lineHeight: 1.2, overflowWrap: "break-word" }}>Tamanho</th>
                 {names.map((name) => (
-                  <th key={name} style={{ padding: "16px 12px", fontSize: 21, textAlign: "center" }}>{name}</th>
+                  <th key={name} style={{ padding: `14px ${layout.cellPaddingX}px`, fontSize: layout.headerFontSize, textAlign: "center", lineHeight: 1.2, overflowWrap: "break-word" }}>{name}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {rows.map((row, index) => (
                 <tr key={row.size || index} style={{ background: index % 2 ? "#f7f3e8" : "#ffffff" }}>
-                  <td style={{ padding: "18px 20px", fontSize: 30, fontWeight: 800, borderTop: index === 0 ? "none" : "1px solid #e3ddcf" }}>
+                  <td style={{ padding: `${layout.cellPaddingY}px ${layout.cellPaddingX}px`, fontSize: layout.sizeFontSize, fontWeight: 800, borderTop: cellBorder(index), overflowWrap: "break-word" }}>
                     {row.size || "—"}
                   </td>
                   {names.map((name) => {
@@ -306,13 +312,13 @@ function ProductMeasurementsShareCard({ product, includePhoto, captureRef }) {
                       <td
                         key={name}
                         style={{
-                          padding: "18px 12px", fontSize: valueFontSize, fontWeight: 800,
-                          color: "#4B5320", textAlign: "center",
-                          borderTop: index === 0 ? "none" : "1px solid #e3ddcf",
+                          padding: `${layout.cellPaddingY}px ${layout.cellPaddingX}px`, fontSize: layout.valueFontSize, fontWeight: 800,
+                          color: "#4B5320", textAlign: "center", whiteSpace: "nowrap",
+                          borderTop: cellBorder(index),
                         }}
                       >
                         {entry ? (
-                          <>{entry.value}<span style={{ fontSize: 17, fontWeight: 600, color: "#555555" }}> {entry.unit}</span></>
+                          <>{entry.value}<span style={{ fontSize: 16, fontWeight: 600, color: "#555555" }}> {entry.unit}</span></>
                         ) : (
                           <span style={{ color: "#bbbbbb" }}>—</span>
                         )}
@@ -663,7 +669,6 @@ export default function Products() {
                   {p.shelf ? ` · Prat. ${p.shelf}` : ""}
                 </p>
                 <div className="mt-2"><SizeChips sizes={p.sizes} /></div>
-                {formatMeasurements(p) && <p className="mt-1 text-[11px] text-neutral-600" data-testid={`product-measurements-${p.sku}`}>Medidas: {formatMeasurements(p)}</p>}
                 {(p.linked_ids || []).length > 0 && <div className="text-[11px] text-[#4B5320] font-semibold mt-1">↳ Monta com: {p.linked_ids.map((id) => byId[id]?.name).filter(Boolean).join(" + ")}</div>}
                 {showMountable && <div className="text-[11px] text-[#4B5320] font-semibold mt-1" data-testid={`mount-availability-${p.sku}`}>
                   Disponível para montar: {getMountableSizes(p, byId).map(({ size, quantity }) => `${size} (até ${quantity})`).join(", ")}
@@ -717,7 +722,6 @@ export default function Products() {
                       Disponível para montar: {getMountableSizes(p, byId).map(({ size, quantity }) => `${size} (até ${quantity})`).join(", ")}
                     </div>}
                     {parents.length > 0 && <div className="text-[11px] text-[#9c7209] font-semibold mt-0.5">↳ Vinculado a: {parents.map((x) => x.name).join(", ")}</div>}
-                    {formatMeasurements(p) && <div className="text-[11px] text-neutral-600 mt-0.5" data-testid={`product-measurements-${p.sku}`}>Medidas: {formatMeasurements(p)}</div>}
                   </td>
                   <td>{catName(p.category_id)}</td>
                   <td><SizeChips sizes={p.sizes} /></td>
@@ -752,7 +756,13 @@ export default function Products() {
         <div
           aria-hidden="true"
           style={{
-            position: "fixed", left: -10000, top: 0, width: 720,
+            position: "fixed", left: -10000, top: 0,
+            width: shareTarget.kind === "measurements"
+              ? measurementsShareLayout(
+                measurementsShareTable(shareTarget.product).names,
+                measurementsShareTable(shareTarget.product).rows,
+              ).width
+              : 720,
             pointerEvents: "none", zIndex: -1, background: "#FBF9F4",
           }}
         >
