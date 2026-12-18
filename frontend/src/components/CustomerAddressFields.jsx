@@ -22,6 +22,7 @@ export default function CustomerAddressFields({ editing, setEditing }) {
   const [calculating, setCalculating] = useState(false);
   const cepRequest = useRef(0);
   const pendingCep = useRef(null);
+  const baseFetchDone = useRef(false);
   const distanceRequest = useRef(0);
   const lastDistanceKey = useRef(
     editing.distance_km ? distanceKey(editing) : "",
@@ -66,6 +67,15 @@ export default function CustomerAddressFields({ editing, setEditing }) {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cep, cepLookup]);
+
+  // Cadastro existente: busca as partes do CEP em silêncio (sem mexer no
+  // endereço salvo) para a distância usar a consulta estruturada.
+  useEffect(() => {
+    if (baseFetchDone.current || cep.length !== 8 || baseAddress) return;
+    baseFetchDone.current = true;
+    api.get(`/customers/cep/${cep}`).then(({ data }) => setBaseAddress(data)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Distância depósito → endereço → depósito; recalcula quando CEP, número
   // ou endereço mudam, inclusive em cadastro existente editado à mão.
@@ -171,6 +181,9 @@ export default function CustomerAddressFields({ editing, setEditing }) {
       {locatedAddress && (
         <p className="text-[11px] text-neutral-600" data-testid="located-address">
           Endereço localizado: {locatedAddress}
+          {routeKm?.location_precision && routeKm.location_precision !== "exact" && (
+            <> · Precisão: {routeKm.location_precision_label || "aproximada"} — confira o ponto localizado</>
+          )}
           {routeKm && (
             <> · Ida {Number(routeKm.one_way_km).toLocaleString("pt-BR")} km
             · Volta {Number(routeKm.return_km).toLocaleString("pt-BR")} km

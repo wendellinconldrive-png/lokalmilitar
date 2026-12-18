@@ -179,11 +179,14 @@ def test_destination_attempts_start_structured_and_fall_back_to_cep():
         {"logradouro": "Rua Exemplo", "bairro": "Centro",
          "localidade": "Rio de Janeiro", "uf": "RJ", "address_number": "123"},
     )
-    assert attempts[0] == {
+    assert attempts[0][0] == {
         "street": "123 Rua Exemplo", "city": "Rio de Janeiro",
         "postalcode": "21745-590", "country": "Brasil", "state": "RJ",
     }
-    assert attempts[-1] == {"postalcode": "21745-590", "country": "Brasil"}
+    assert attempts[0][1] == "exact"
+    precisions = [precision for _query, precision, _label in attempts]
+    assert "street" in precisions and "cep" in precisions
+    assert precisions[-1] == "city"
 
 
 def test_distance_returns_real_round_trip(monkeypatch):
@@ -209,6 +212,8 @@ def test_distance_returns_real_round_trip(monkeypatch):
         "return_km": 11.5,
         "round_trip_km": 21.5,
         "located_address": "Rua Exemplo, 123, Rio de Janeiro",
+        "location_precision": "exact",
+        "location_precision_label": "endereço completo",
     }
 
 
@@ -310,3 +315,38 @@ def test_trip_rejects_negative_amounts(monkeypatch):
     monkeypatch.setattr("server.db", Database())
     with pytest.raises(HTTPException, match="não negativo"):
         asyncio.run(_prepare_trip({"km": -5}))
+
+
+def test_attempts_parse_saved_address_without_viacep_parts():
+    # Cadastro existente editado: sem partes do ViaCEP, o texto salvo basta
+    # para montar a consulta estruturada (regressão do erro ao digitar número).
+    attempts = _destination_geocode_attempts(
+        "Rua Exemplo, 150, Bairro Exemplo, Rio de Janeiro - RJ, CEP 20000-000",
+        "20000000",
+        {},
+    )
+    assert attempts[0][0]["street"] == "150 Rua Exemplo"
+    assert attempts[0][0]["city"] == "Rio de Janeiro"
+    assert attempts[0][1] == "exact"
+
+
+def test_geocode_degrades_to_cep_point_instead_of_error(monkeypatch):
+    # Regra: nunca deixar o km zerado — sem o número, usa o ponto do CEP/rua
+    # avisando a precisão; erro só se nem o CEP localizar.
+    from server import _geocode_destination
+    import json as _json
+
+    def fake_query(params_json):
+        params = _json.loads(params_json)
+        if "postalcode" in params and "street" not in params:
+            return (-22.87, -43.41, "CEP localizado")
+        return None
+
+    monkeypatch.setattr("server._geocode_query", fake_query)
+    result = _geocode_destination(
+        "Rua Exemplo, 150, Bairro Exemplo, Rio de Janeiro - RJ, CEP 20000-000",
+        "20000000",
+        {},
+    )
+    assert result[2] == "CEP localizado"
+    assert result[3] == "cep"

@@ -1548,12 +1548,49 @@ def _geocode_address(address: str):
         raise HTTPException(404, "Não foi possível localizar este endereço")
     return result[0], result[1]
 
+def _parse_address_parts(address: str, parts: dict = None):
+    """Completa logradouro/número/bairro/cidade/UF a partir do texto salvo.
+
+    Ao editar um cadastro existente a tela pode não ter as partes do ViaCEP;
+    sem elas só sobrava a consulta de texto livre com CEP, que o Nominatim
+    frequentemente não resolve para ruas brasileiras.
+    """
+    merged = dict(parts or {})
+    segments = [segment.strip() for segment in str(address or "").split(",")]
+    segments = [segment for segment in segments if segment and not re.match(r"(?i)cep\b", segment)]
+    city_state = None
+    for segment in segments:
+        match = re.match(r"(.+?)\s*-\s*([A-Za-z]{2})$", segment)
+        if match:
+            city_state = (match.group(1).strip(), match.group(2).upper())
+    if city_state:
+        merged.setdefault("localidade", city_state[0])
+        merged.setdefault("uf", city_state[1])
+        segments = [segment for segment in segments if not re.match(r".+?\s*-\s*[A-Za-z]{2}$", segment)]
+    if segments and not merged.get("logradouro"):
+        merged["logradouro"] = segments[0]
+        segments = segments[1:]
+    elif segments:
+        segments = segments[1:]
+    for segment in segments:
+        if not merged.get("address_number") and re.fullmatch(r"\d+[A-Za-z]?", segment):
+            merged["address_number"] = segment
+        elif not merged.get("bairro"):
+            merged["bairro"] = segment
+    return merged
+
+# (consulta, precisão, rótulo para a tela)
 def _destination_geocode_attempts(address: str, cep: str, parts: dict = None):
-    """Consultas de reserva, da mais precisa para a mais genérica."""
-    parts = parts or {}
+    """Consultas de reserva, da mais precisa para a mais genérica.
+
+    Degrada rua+número+CEP -> rua+cidade -> rua+bairro -> CEP -> bairro ->
+    cidade, informando a precisão alcançada em vez de erro seco.
+    """
+    parts = _parse_address_parts(address, parts)
     attempts = []
     street = (parts.get("logradouro") or "").strip()
     number = str(parts.get("address_number") or "").strip()
+    neighborhood = (parts.get("bairro") or "").strip()
     city = (parts.get("localidade") or "").strip()
     state = (parts.get("uf") or "").strip()
     if street and city:
@@ -1565,27 +1602,44 @@ def _destination_geocode_attempts(address: str, cep: str, parts: dict = None):
         }
         if state:
             structured["state"] = state
-        attempts.append(structured)
-    attempts.append({"q": _build_destination_geocoding_address(address, cep)})
+        attempts.append((structured, "exact" if number else "street",
+                         "endereço completo" if number else "rua"))
+        attempts.append(({"street": street, "city": city, "country": "Brasil",
+                          **({"state": state} if state else {})},
+                         "street", "rua (sem o número)"))
     if street and city:
-        attempts.append({"q": ", ".join(
-            part for part in (street, parts.get("bairro"), city, state, f"CEP {_format_cep(cep)}", "Brasil") if part
-        )})
-    attempts.append({"postalcode": _format_cep(cep), "country": "Brasil"})
+        attempts.append(({"q": ", ".join(
+            part for part in (street, neighborhood, city, state, "Brasil") if part
+        )}, "street", "rua (sem o número)"))
+        attempts.append(({"q": ", ".join(
+            part for part in (street, city, state, "Brasil") if part
+        )}, "street", "rua (sem o número)"))
+    attempts.append(({"q": _build_destination_geocoding_address(address, cep)},
+                     "exact", "endereço completo"))
+    attempts.append(({"postalcode": _format_cep(cep), "country": "Brasil"},
+                     "cep", "CEP (aproximado)"))
+    if neighborhood and city:
+        attempts.append(({"q": ", ".join(
+            part for part in (neighborhood, city, state, "Brasil") if part
+        )}, "neighborhood", "bairro (aproximado)"))
+    if city:
+        attempts.append(({"q": ", ".join(
+            part for part in (city, state, "Brasil") if part
+        )}, "city", "cidade (aproximado)"))
     seen = set()
     unique = []
-    for attempt in attempts:
+    for attempt, precision, label in attempts:
         key = json.dumps(attempt, sort_keys=True)
         if key not in seen:
             seen.add(key)
-            unique.append(attempt)
+            unique.append((attempt, precision, label))
     return unique
 
 def _geocode_destination(address: str, cep: str, parts: dict = None):
-    for attempt in _destination_geocode_attempts(address, cep, parts):
+    for attempt, precision, label in _destination_geocode_attempts(address, cep, parts):
         result = _geocode_query(json.dumps(attempt, sort_keys=True))
         if result is not None:
-            return result
+            return (*result, precision, label)
     raise HTTPException(404, "Não foi possível localizar este endereço")
 
 def _build_destination_geocoding_address(address: str, cep: str) -> str:
@@ -1805,6 +1859,8 @@ async def calculate_customer_distance(payload: CustomerDistanceInput, user: dict
         "return_km": round(legs[1], 2),
         "round_trip_km": round(legs[0] + legs[1], 2),
         "located_address": destination[2],
+        "location_precision": destination[3] if len(destination) > 3 else "exact",
+        "location_precision_label": destination[4] if len(destination) > 4 else "endereço completo",
     }
 
 @api.post("/orders/delivery-route")
