@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { clearOfflineData, isNetworkFailure } from "@/lib/offline";
 import { DEFAULT_DASHBOARD_PREFERENCES, mergeDashboardPreferences } from "@/pages/dashboardPreferences";
 import {
   DEFAULT_APPEARANCE,
@@ -46,6 +47,19 @@ export function AuthProvider({ children }) {
   const bg = appearance.background_color;
   const panel = appearance.panel_color;
   const theme = appearance.theme;
+
+  // Splash inicial (logo em fundo preto) sai suavemente quando a sessão
+  // resolve — online, offline pela base local ou indo para o login.
+  useEffect(() => {
+    if (user === undefined) return undefined;
+    const splash = document.getElementById("lm-splash");
+    if (!splash) return undefined;
+    splash.classList.add("lm-splash-hide");
+    document.documentElement.style.overflow = "visible";
+    document.body.style.overflow = "visible";
+    const timer = window.setTimeout(() => splash.remove(), 500);
+    return () => window.clearTimeout(timer);
+  }, [user]);
 
   useEffect(() => {
     const style = document.documentElement.style;
@@ -157,6 +171,16 @@ export function AuthProvider({ children }) {
           setUser(response.data);
         }
       } catch (error) {
+        // Offline com sessão salva: entra com o usuário guardado e opera
+        // na base local; a sessão é revalidada quando a rede voltar.
+        if (!cancelled && isNetworkFailure(error)) {
+          try {
+            const saved = JSON.parse(
+              localStorage.getItem("lokal_user") || sessionStorage.getItem("lokal_user") || "null",
+            );
+            if (saved?.id) { setUser(saved); return; }
+          } catch { /* segue para login */ }
+        }
         if (!cancelled) {
           setUser(null);
           if (error.response) {
@@ -194,6 +218,9 @@ export function AuthProvider({ children }) {
   };
 
   const logout = useCallback(() => {
+    // Base local e fila são do usuário que sai: limpa para o próximo
+    // login neste navegador não ver os dados dele.
+    clearOfflineData().catch(() => {});
     localStorage.removeItem("lokal_token");
     sessionStorage.removeItem("lokal_token");
     sessionStorage.removeItem("lokal_public_access");

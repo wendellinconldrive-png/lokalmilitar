@@ -33,3 +33,58 @@ self.addEventListener("notificationclick", (event) => {
     await clients.openWindow(target.href);
   }));
 });
+
+// ---- Shell offline (fase 1) ----
+// Navegação: network-first (versão nova entra quando online), com o
+// shell em cache como reserva offline. Arquivos estáticos com hash:
+// cache-first. API nunca passa pelo cache do service worker — dados
+// offline vêm do IndexedDB da aplicação.
+const SHELL_CACHE = "lokal-militar-shell-v1";
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(["/", "/index.html", "/manifest.json", "/icon-192.png", "/icon-512.png"]))
+      .catch(() => {})
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((names) => Promise.all(
+        names.filter((name) => name.startsWith("lokal-militar-shell-") && name !== SHELL_CACHE)
+          .map((name) => caches.delete(name)),
+      ))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return; // API e externos: rede
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          const copy = response.clone();
+          caches.open(SHELL_CACHE).then((cache) => cache.put("/index.html", copy)).catch(() => {});
+          return response;
+        })
+        .catch(() => caches.match("/index.html")),
+    );
+    return;
+  }
+  if (url.pathname.startsWith("/static/") || /\.(?:js|css|png|jpg|svg|woff2?)$/.test(url.pathname)) {
+    event.respondWith(
+      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+        const copy = response.clone();
+        caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
+        return response;
+      })),
+    );
+  }
+});

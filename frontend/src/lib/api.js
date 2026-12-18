@@ -1,4 +1,8 @@
 import axios from "axios";
+import {
+  enqueueWrite, isNetworkFailure, optimisticResponse, processQueue,
+  queueableWrite, readSnapshot, refreshQueueCounts, saveSnapshot, setOnline,
+} from "./offline";
 
 const configuredUrl = process.env.REACT_APP_BACKEND_URL?.trim().replace(/\/+$/, "") || "";
 const productionApiUrl = "https://lokalmilitar-api.onrender.com";
@@ -43,8 +47,25 @@ const cacheableGet = (url, config) =>
   !String(url).startsWith("/auth/");
 
 const rawGet = api.get.bind(api);
+const getWithSnapshot = async (url, config) => {
+  try {
+    const response = await rawGet(url, config);
+    setOnline(true);
+    saveSnapshot(url, response.data).catch(() => {});
+    return response;
+  } catch (error) {
+    if (isNetworkFailure(error)) {
+      const snapshot = await readSnapshot(url).catch(() => null);
+      if (snapshot) {
+        return { data: snapshot.data, status: 200, headers: { "x-lokal-offline": "snapshot" }, offlineSnapshotAt: snapshot.at };
+      }
+      setOnline(false);
+    }
+    throw error;
+  }
+};
 api.get = (url, config = {}) => {
-  if (!cacheableGet(url, config)) return rawGet(url, config);
+  if (!cacheableGet(url, config)) return getWithSnapshot(url, config);
   const key = `${url}?${JSON.stringify(config.params || {})}`;
   const cached = getCache.get(key);
   if (cached && Date.now() - cached.at < GET_CACHE_TTL_MS) {
@@ -53,7 +74,7 @@ api.get = (url, config = {}) => {
   if (!inFlightGets.has(key)) {
     inFlightGets.set(
       key,
-      rawGet(url, config)
+      getWithSnapshot(url, config)
         .then((response) => {
           getCache.set(key, { at: Date.now(), response });
           return response;
@@ -64,10 +85,65 @@ api.get = (url, config = {}) => {
   return inFlightGets.get(key).then(cloneResponse);
 };
 
+const rawWrites = {};
 ["post", "put", "patch", "delete"].forEach((method) => {
   const raw = api[method].bind(api);
-  api[method] = (...args) => raw(...args).finally(clearApiCache);
+  rawWrites[method] = raw;
+  api[method] = async (url, payload, config = {}) => {
+    try {
+      // DELETE do axios recebe (url, config); os demais, (url, dados, config).
+      const response = method === "delete"
+        ? await raw(url, payload)
+        : await raw(url, payload, config);
+      setOnline(true);
+      return response;
+    } catch (error) {
+      // Offline/servidor dormindo: escrita essencial entra na fila local
+      // persistente e a tela segue; sincroniza sozinha ao voltar a rede.
+      if (isNetworkFailure(error) && queueableWrite(method, url)) {
+        const item = await enqueueWrite({
+          method, url, payload, headers: config?.headers,
+        }).catch(() => null);
+        if (item) {
+          setOnline(false);
+          return optimisticResponse(item);
+        }
+      }
+      if (isNetworkFailure(error)) setOnline(false);
+      throw error;
+    } finally {
+      clearApiCache();
+    }
+  };
 });
+
+// Sincronização em segundo plano: envia a fila em ordem com as chaves de
+// idempotência originais. Disparada ao voltar a rede, ao abrir o app e
+// periodicamente enquanto houver pendências.
+export const syncOfflineQueue = () =>
+  processQueue(async (item) => {
+    const headers = { "Idempotency-Key": item.idempotencyKey };
+    const payload = item.payload && typeof item.payload === "object" && "idempotency_key" in item.payload
+      ? { ...item.payload, idempotency_key: item.idempotencyKey }
+      : item.payload;
+    await rawWrites[item.method](item.url, payload, { headers });
+  }).then(async (result) => {
+    if (result.sent > 0) {
+      clearApiCache();
+      window.dispatchEvent(new CustomEvent("lokal-offline-synced", { detail: result }));
+    }
+    return result;
+  });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => { setOnline(true); syncOfflineQueue().catch(() => {}); });
+  window.addEventListener("offline", () => setOnline(false));
+  window.setTimeout(() => {
+    refreshQueueCounts().catch(() => {});
+    syncOfflineQueue().catch(() => {});
+  }, 1500);
+  window.setInterval(() => { syncOfflineQueue().catch(() => {}); }, 60_000);
+}
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("lokal_token") || sessionStorage.getItem("lokal_token");
