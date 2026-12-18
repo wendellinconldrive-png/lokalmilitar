@@ -410,20 +410,15 @@ export default function AppLayout() {
         </DialogContent>
       </Dialog>
       {/* Mobile top bar */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-[#111] text-white flex items-center justify-between px-3 h-12 no-print">
-        <button onClick={()=>setOpen(!open)} aria-label={open ? "Fechar menu" : "Abrir menu"} aria-expanded={open} data-testid="mobile-menu-toggle">
+      <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-[#111] text-white grid grid-cols-[44px_1fr_44px] items-center px-1 h-12 no-print">
+        <button onClick={()=>setOpen(!open)} aria-label={open ? "Fechar menu" : "Abrir menu"} aria-expanded={open} data-testid="mobile-menu-toggle" className="flex h-11 w-11 items-center justify-center">
           {open ? <X size={20}/> : <Menu size={20}/>}
         </button>
         <div className="min-w-0 text-center">
           <div className="lokal-stencil text-sm leading-tight">LOKAL MILITAR</div>
           <div className="truncate text-[11px] leading-tight text-neutral-400">{items.find((it) => it.end ? location.pathname === it.to : location.pathname.startsWith(it.to))?.label || ""}</div>
         </div>
-        {user?.role === "admin" && (
-          <button onClick={enableCloseNotifications} aria-label="Ativar notificações do fechamento">
-            <Bell size={18}/>
-          </button>
-        )}
-        <button onClick={logout} aria-label="Sair"><LogOut size={18}/></button>
+        <button onClick={logout} aria-label="Sair" className="flex h-11 w-11 items-center justify-center"><LogOut size={18}/></button>
       </div>
 
       <aside className={`lokal-sidebar no-print ${open ? "block" : "hidden"} md:block fixed md:sticky z-30 top-12 bottom-0 md:top-0 left-0 w-full sm:w-80 md:w-56 shrink-0 overflow-y-auto md:h-screen md:max-h-screen`}>
