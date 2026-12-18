@@ -776,6 +776,9 @@ class Order(BaseModel):
     vehicle_id: Optional[str] = None
     vehicle_name: Optional[str] = None
     delivery_type: Optional[str] = None  # ENTREGA | RETIRADA | CORREIO | A_PE | UBER
+    uber_plate: Optional[str] = None  # placa do carro do Uber que retirou
+    uber_car_model: Optional[str] = None  # modelo do carro do Uber
+    uber_pickup_at: Optional[str] = None  # horário da retirada pelo Uber (ISO local)
     signature: Optional[str] = None
     signer_name: Optional[str] = None
     whatsapp_shared_at: Optional[str] = None
@@ -3359,6 +3362,25 @@ async def _find_idempotent_order(user_id, key):
     )
     return order
 
+def _normalize_uber_details(order: dict):
+    """Normaliza placa/modelo/horário do Uber sem bloquear formatos diferentes."""
+    plate = order.get("uber_plate")
+    if plate is not None:
+        if not isinstance(plate, str) or len(plate) > 20:
+            raise HTTPException(422, "Informe uma placa válida do Uber")
+        order["uber_plate"] = plate.strip().upper() or None
+    model = order.get("uber_car_model")
+    if model is not None:
+        if not isinstance(model, str) or len(model) > 80:
+            raise HTTPException(422, "Informe um modelo de carro válido")
+        order["uber_car_model"] = model.strip() or None
+    pickup = order.get("uber_pickup_at")
+    if pickup:
+        if not isinstance(pickup, str) or not _valid_order_date(pickup):
+            raise HTTPException(422, "Horário de retirada do Uber inválido")
+    elif pickup == "":
+        order["uber_pickup_at"] = None
+
 def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = None):
     """Business validation for order create/update.
 
@@ -3385,6 +3407,11 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
     if field_touched("delivery_type") and delivery_type is not None \
             and delivery_type not in ORDER_DELIVERY_TYPES:
         raise HTTPException(422, f"Tipo de entrega inválido: {delivery_type}")
+    if any(field_touched(f) for f in ("uber_plate", "uber_car_model", "uber_pickup_at")):
+        _normalize_uber_details(order)
+        for f in ("uber_plate", "uber_car_model", "uber_pickup_at"):
+            if f in payload:
+                payload[f] = order.get(f)
     for date_field, label in (("expected_date", "Data prevista"),
                               ("payment_due_date", "Vencimento do pagamento")):
         if field_touched(date_field) and not _valid_order_date(order.get(date_field)):
@@ -4245,6 +4272,12 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
         "status": "Retirado" if delivery_type == "RETIRADA" else "Entregue",
         "delivery_type": delivery_type,
     }
+    if delivery_type == "UBER":
+        uber = {f: payload.get(f) for f in ("uber_plate", "uber_car_model", "uber_pickup_at")}
+        _normalize_uber_details(uber)
+        update.update(uber)
+    else:
+        update.update({"uber_plate": None, "uber_car_model": None, "uber_pickup_at": None})
     signer_name = payload.get("signer_name")
     if signer_name is not None:
         if not isinstance(signer_name, str) or len(signer_name) > 200:

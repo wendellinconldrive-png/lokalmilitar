@@ -21,9 +21,22 @@ const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
   items: [], returned_items: [], exchanged_items: [],
   discount: 0, payment: "PIX", notes: "", avulsa: false, original_order_id: "",
-  expected_date: "", delivery_type: "", payment_due_date: "",
+  expected_date: "", delivery_type: "", payment_due_date: "", uber_plate: "", uber_car_model: "", uber_pickup_at: "",
 };
 const DELIVERY_TYPE_LABELS = { ENTREGA: "Entrega com veículo", RETIRADA: "Retirada", CORREIO: "Correio", A_PE: "A pé", UBER: "Uber" };
+const nowLocalInput = () => {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const formatUberPickup = (value) => {
+  if (!value) return "";
+  const [date, time] = String(value).split("T");
+  return `${formatDateShort(date)}${time ? ` às ${time.slice(0, 5)}` : ""}`;
+};
+const uberDetailsText = (o) => (o.delivery_type === "UBER"
+  ? [o.uber_car_model, o.uber_plate, o.uber_pickup_at ? `retirado ${formatUberPickup(o.uber_pickup_at)}` : ""].filter(Boolean).join(" · ")
+  : "");
 const ORDER_STATUSES = ["Anotado", "Separado", "Entregue", "Retirado", "Cancelado"];
 const EDITABLE_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
 const BULK_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
@@ -341,6 +354,9 @@ export default function Orders({ mode }) {
       delivery_type: deliveryType
         || (DELIVERY_TYPE_LABELS[order.delivery_type] ? order.delivery_type : "ENTREGA"),
       vehicle_id: "",
+      uber_plate: order.uber_plate || "",
+      uber_car_model: order.uber_car_model || "",
+      uber_pickup_at: order.uber_pickup_at ? String(order.uber_pickup_at).slice(0, 16) : nowLocalInput(),
       signature: "",
       signer_name: order.signer_name || "",
       step: "review",
@@ -541,6 +557,9 @@ export default function Orders({ mode }) {
         expected_date: editing.expected_date || null,
         delivery_type: editing.delivery_type || null,
         payment_due_date: editing.payment === "Prazo" ? (editing.payment_due_date || null) : null,
+        uber_plate: editing.delivery_type === "UBER" ? editing.uber_plate?.trim().toUpperCase() || null : null,
+        uber_car_model: editing.delivery_type === "UBER" ? editing.uber_car_model?.trim() || null : null,
+        uber_pickup_at: editing.delivery_type === "UBER" ? editing.uber_pickup_at || null : null,
       };
       const response = editing.id
         ? await api.put(`/orders/${editing.id}`, payload)
@@ -777,6 +796,9 @@ export default function Orders({ mode }) {
       const response = await api.post(`/orders/${fulfillment.order.id}/fulfill`, {
         delivery_type: fulfillment.delivery_type,
         vehicle_id: fulfillment.delivery_type === "ENTREGA" ? fulfillment.vehicle_id || null : null,
+        uber_plate: fulfillment.delivery_type === "UBER" ? fulfillment.uber_plate?.trim().toUpperCase() || null : null,
+        uber_car_model: fulfillment.delivery_type === "UBER" ? fulfillment.uber_car_model?.trim() || null : null,
+        uber_pickup_at: fulfillment.delivery_type === "UBER" ? fulfillment.uber_pickup_at || null : null,
         signature: fulfillment.signature || null,
         signer_name: fulfillment.signer_name?.trim() || null,
       });
@@ -1389,6 +1411,7 @@ export default function Orders({ mode }) {
                   {DELIVERY_TYPE_LABELS[o.delivery_type] ? ` · ${DELIVERY_TYPE_LABELS[o.delivery_type]}` : ""}
                   {o.expected_date ? ` · Prevista ${formatDateShort(o.expected_date)}` : ""}
                   {o.payment === "Prazo" && o.payment_due_date ? ` · Vence ${formatDateShort(o.payment_due_date)}` : ""}
+                  {uberDetailsText(o) ? ` · ${uberDetailsText(o)}` : ""}
                 </p>
                 <div className="lm-record-badges">
                   {canChangeOrderStatus ? (
@@ -1525,7 +1548,7 @@ export default function Orders({ mode }) {
                 <td>{formatDateShort(o.created_at)}
                   {(o.expected_date || DELIVERY_TYPE_LABELS[o.delivery_type]) && (
                     <span className="block text-[10px] text-neutral-500">
-                      {DELIVERY_TYPE_LABELS[o.delivery_type] || ""}{o.expected_date ? `${DELIVERY_TYPE_LABELS[o.delivery_type] ? " · " : ""}prev. ${formatDateShort(o.expected_date)}` : ""}
+                      {DELIVERY_TYPE_LABELS[o.delivery_type] || ""}{o.expected_date ? `${DELIVERY_TYPE_LABELS[o.delivery_type] ? " · " : ""}prev. ${formatDateShort(o.expected_date)}` : ""}{uberDetailsText(o) ? ` · ${uberDetailsText(o)}` : ""}
                     </span>
                   )}
                 </td>
@@ -1870,7 +1893,7 @@ export default function Orders({ mode }) {
               )}
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <label><div className="text-[11px] font-mono text-neutral-500">Tipo de entrega</div>
-                  <select className="input" value={editing.delivery_type || ""} onChange={e=>setEditing({...editing, delivery_type:e.target.value})} data-testid="order-delivery-type">
+                  <select className="input" value={editing.delivery_type || ""} onChange={e=>setEditing({...editing, delivery_type:e.target.value, uber_pickup_at: e.target.value === "UBER" && !editing.uber_pickup_at ? nowLocalInput() : editing.uber_pickup_at})} data-testid="order-delivery-type">
                     <option value="">A definir</option>
                     <option value="ENTREGA">Entrega com veículo</option>
                     <option value="RETIRADA">Retirada pelo cliente</option>
@@ -1885,6 +1908,16 @@ export default function Orders({ mode }) {
                     <input type="date" className="input" value={editing.payment_due_date || ""} onChange={e=>setEditing({...editing, payment_due_date:e.target.value})} data-testid="order-payment-due-date"/></label>
                 )}
               </div>
+              {editing.delivery_type === "UBER" && (
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                  <label><div className="text-[11px] font-mono text-neutral-500">Placa do Uber</div>
+                    <input className="input uppercase" maxLength={20} placeholder="ABC1D23" value={editing.uber_plate || ""} onChange={e=>setEditing({...editing, uber_plate:e.target.value.toUpperCase()})} data-testid="order-uber-plate"/></label>
+                  <label><div className="text-[11px] font-mono text-neutral-500">Modelo do carro</div>
+                    <input className="input" maxLength={80} placeholder="Ex.: Onix branco" value={editing.uber_car_model || ""} onChange={e=>setEditing({...editing, uber_car_model:e.target.value})} data-testid="order-uber-car-model"/></label>
+                  <label><div className="text-[11px] font-mono text-neutral-500">Horário da retirada</div>
+                    <input type="datetime-local" className="input" value={editing.uber_pickup_at ? String(editing.uber_pickup_at).slice(0,16) : ""} onChange={e=>setEditing({...editing, uber_pickup_at:e.target.value})} data-testid="order-uber-pickup-at"/></label>
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <label><div className="text-[11px] font-mono text-neutral-500">Tipo</div>
                   <select className="input" value={editing.type} onChange={e=>setEditing({...editing, type:e.target.value})}>
@@ -2103,6 +2136,22 @@ export default function Orders({ mode }) {
                         {vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.name}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>)}
                       </select>
                     </label>
+                  )}
+                  {fulfillment.delivery_type === "UBER" && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block text-sm">Placa do Uber
+                        <input className="input mt-1 uppercase" maxLength={20} placeholder="ABC1D23" value={fulfillment.uber_plate || ""}
+                          onChange={(event) => setFulfillment({ ...fulfillment, uber_plate: event.target.value.toUpperCase() })}
+                          data-testid="fulfillment-uber-plate" /></label>
+                      <label className="block text-sm">Modelo do carro
+                        <input className="input mt-1" maxLength={80} placeholder="Ex.: Onix branco" value={fulfillment.uber_car_model || ""}
+                          onChange={(event) => setFulfillment({ ...fulfillment, uber_car_model: event.target.value })}
+                          data-testid="fulfillment-uber-car-model" /></label>
+                      <label className="block text-sm">Horário da retirada
+                        <input type="datetime-local" className="input mt-1" value={fulfillment.uber_pickup_at || ""}
+                          onChange={(event) => setFulfillment({ ...fulfillment, uber_pickup_at: event.target.value })}
+                          data-testid="fulfillment-uber-pickup-at" /></label>
+                    </div>
                   )}
                   <div className="flex justify-end gap-2">
                     <button className="lm-btn lm-btn-outline" onClick={closeFulfillment}>Cancelar</button>

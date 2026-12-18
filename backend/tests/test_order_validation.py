@@ -143,3 +143,15 @@ def test_create_order_retry_returns_existing_without_side_effects(monkeypatch):
     ))
     assert result == existing
     assert calls["find"] == 1
+
+
+def test_uber_details_normalized():
+    payload = valid_payload(delivery_type="UBER", uber_plate=" abc1d23 ",
+                            uber_car_model=" Onix branco ", uber_pickup_at="2026-12-18T13:35")
+    _validate_order_payload(payload, payload)
+    assert payload["uber_plate"] == "ABC1D23"
+    assert payload["uber_car_model"] == "Onix branco"
+
+
+def test_uber_pickup_invalid_rejected():
+    assert_rejected(valid_payload(delivery_type="UBER", uber_pickup_at="ontem"))
