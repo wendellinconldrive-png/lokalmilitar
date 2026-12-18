@@ -64,8 +64,14 @@ export default function ScreenSaver() {
 
   useEffect(() => {
     if (!active) return undefined;
+    // Sem barra de rolagem na lateral enquanto o protetor cobre a tela;
+    // ao acordar, a classe sai e a rolagem volta como estava.
+    document.documentElement.classList.add("lm-screensaver-active");
     const timer = window.setInterval(() => setNow(new Date()), 5000);
-    return () => window.clearInterval(timer);
+    return () => {
+      document.documentElement.classList.remove("lm-screensaver-active");
+      window.clearInterval(timer);
+    };
   }, [active]);
 
   if (!active) return null;

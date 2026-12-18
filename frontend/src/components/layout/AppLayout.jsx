@@ -4,6 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import BrandMark from "@/components/BrandMark";
 import PageLoading from "@/components/PageLoading";
 import ScreenSaver from "@/components/ScreenSaver";
+import OfflineStatus from "@/components/OfflineStatus";
 import { api } from "@/lib/api";
 import { downloadCurrentBackup, formatBackupDestination } from "@/lib/localBackups";
 import { enablePushNotifications, isInstalledApp, isIosDevice, isMobileDevice } from "@/lib/pushNotifications";
@@ -462,6 +463,7 @@ export default function AppLayout() {
       </aside>
 
       <main className="flex-1 min-w-0 p-4 md:p-6 pt-16 md:pt-0" style={{ background: "var(--system-bg-color)" }}>
+        <OfflineStatus />
         <Suspense fallback={<PageLoading />}>
           <Outlet />
         </Suspense>

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { clearOfflineData, isNetworkFailure } from "@/lib/offline";
 import { DEFAULT_DASHBOARD_PREFERENCES, mergeDashboardPreferences } from "@/pages/dashboardPreferences";
 import {
   DEFAULT_APPEARANCE,
@@ -157,6 +158,16 @@ export function AuthProvider({ children }) {
           setUser(response.data);
         }
       } catch (error) {
+        // Offline com sessão salva: entra com o usuário guardado e opera
+        // na base local; a sessão é revalidada quando a rede voltar.
+        if (!cancelled && isNetworkFailure(error)) {
+          try {
+            const saved = JSON.parse(
+              localStorage.getItem("lokal_user") || sessionStorage.getItem("lokal_user") || "null",
+            );
+            if (saved?.id) { setUser(saved); return; }
+          } catch { /* segue para login */ }
+        }
         if (!cancelled) {
           setUser(null);
           if (error.response) {
@@ -194,6 +205,9 @@ export function AuthProvider({ children }) {
   };
 
   const logout = useCallback(() => {
+    // Base local e fila são do usuário que sai: limpa para o próximo
+    // login neste navegador não ver os dados dele.
+    clearOfflineData().catch(() => {});
     localStorage.removeItem("lokal_token");
     sessionStorage.removeItem("lokal_token");
     sessionStorage.removeItem("lokal_public_access");

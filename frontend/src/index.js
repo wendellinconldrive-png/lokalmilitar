@@ -67,3 +67,13 @@ const removeLegacyOfflineData = async () => {
 };
 
 removeLegacyOfflineData();
+
+// Service worker único: shell do app em cache (abre offline) + push.
+// Online, navegação é network-first, então versão nova entra normal.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/push-service-worker.js").catch((error) => {
+      console.error("Não foi possível registrar o service worker.", error);
+    });
+  });
+}
