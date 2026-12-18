@@ -99,8 +99,10 @@ export default function AppLayout() {
     const measure = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const head = main.querySelector(".lm-page-head");
-        const toolbars = main.querySelectorAll(".lm-toolbar");
+        const currentMain = document.querySelector("main");
+        if (!currentMain) return;
+        const head = currentMain.querySelector(".lm-page-head");
+        const toolbars = currentMain.querySelectorAll(".lm-toolbar");
         let top = window.innerWidth >= 768
           ? (head ? head.getBoundingClientRect().height : 0)
           : 48;
@@ -133,7 +135,7 @@ export default function AppLayout() {
       mutationObserver?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [location.pathname]);
+  }, [location.pathname, user?.id]);
   useEffect(() => {
     if (!open) return undefined;
     const previous = document.body.style.overflow;

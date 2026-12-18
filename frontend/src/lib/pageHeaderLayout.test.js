@@ -32,7 +32,7 @@ describe("cabeçalho fixo alinhado ao menu lateral", () => {
   });
 
   it("mede as alturas reais para empilhar as barras sem sobrepor", () => {
-    expect(layout).toContain('main.querySelectorAll(".lm-toolbar")');
+    expect(layout).toContain('currentMain.querySelectorAll(".lm-toolbar")');
     expect(layout).toContain("toolbar.style.top");
   });
 
