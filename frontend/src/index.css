@@ -449,3 +449,7 @@ select option:checked, select option:focus, select option:hover {
   .lm-settings-nav button.on .lm-settings-nav-desc { color: rgba(255,255,255,.82); }
   .lm-settings-content { flex: 1 1 auto; }
 }
+
+/* Histórico de estoque agrupado: itens expandidos dentro do grupo */
+.lm-history-group-items { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.lm-history-nested { background: rgba(0, 0, 0, 0.03); box-shadow: none; }

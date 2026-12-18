@@ -164,3 +164,100 @@ export const getStockHistoryRows = (movements, orders) => {
     (second.created_at || "").localeCompare(first.created_at || "")
   ));
 };
+
+// Agrupamento visual do histórico (pedido do Wendel, 2026-12-18):
+// - movimentações do mesmo pedido viram um grupo com seta expandir/recolher;
+// - balanço/conferência do mesmo dia e horário vira um grupo: mesma sessão
+//   quando os ajustes estão a no máximo 10 minutos um do outro (a conferência
+//   grava tudo no mesmo instante; a tolerância cobre registros legados com
+//   segundos/minutos de diferença), sem atravessar o dia;
+// - movimentação avulsa continua linha única.
+// A ordem cronológica é mantida pela movimentação mais recente de cada grupo.
+// A busca filtra antes de agrupar: o grupo mostra só os itens que casaram.
+export const BALANCE_GROUP_GAP_MS = 10 * 60 * 1000;
+
+const localDayKey = (value) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+};
+
+const predominantKind = (rows) => {
+  const counts = new Map();
+  rows.forEach((row) => counts.set(row.historyKind, (counts.get(row.historyKind) || 0) + 1));
+  let best = rows[0]?.historyKind;
+  let bestCount = 0;
+  counts.forEach((count, kind) => {
+    if (count > bestCount) { best = kind; bestCount = count; }
+  });
+  return best;
+};
+
+const groupSummary = (rows) => ({
+  itemCount: rows.length,
+  totalPieces: rows.reduce((sum, row) => sum + Number(row.qty || 0), 0),
+  historyKind: predominantKind(rows),
+  users: [...new Set(rows.map((row) => row.created_by_name).filter(Boolean))],
+  hasMismatch: rows.some((row) => row.reconciliation === "mismatch" || row.reconciliation === "missing"),
+  created_at: rows[0]?.created_at,
+});
+
+export const groupStockHistoryRows = (rows) => {
+  const orderGroups = new Map();
+  rows.forEach((row) => {
+    if (!row.order_id) return;
+    const group = orderGroups.get(row.order_id) || [];
+    group.push(row);
+    orderGroups.set(row.order_id, group);
+  });
+
+  // Clusters de balanço: percorre do mais recente ao mais antigo ligando
+  // ajustes próximos (gap <= 10 min) dentro do mesmo dia local.
+  const balanceClusterOf = new Map();
+  let cluster = null;
+  rows.filter((row) => !row.order_id && row.historyKind === "BALANCO").forEach((row) => {
+    const time = new Date(row.created_at).getTime();
+    const joins = cluster
+      && localDayKey(row.created_at) === cluster.day
+      && Number.isFinite(time)
+      && cluster.lastTime - time <= BALANCE_GROUP_GAP_MS;
+    if (!joins) {
+      cluster = { id: `balance:${row.id}`, day: localDayKey(row.created_at), lastTime: time, rows: [] };
+    }
+    cluster.rows.push(row);
+    cluster.lastTime = time;
+    balanceClusterOf.set(row.id, cluster);
+  });
+
+  const entries = [];
+  const emitted = new Set();
+  rows.forEach((row) => {
+    if (row.order_id && orderGroups.get(row.order_id).length > 1) {
+      const id = `order:${row.order_id}`;
+      if (emitted.has(id)) return;
+      emitted.add(id);
+      const groupRows = orderGroups.get(row.order_id);
+      entries.push({
+        type: "group", groupKind: "order", id,
+        order_id: row.order_id,
+        order_number: groupRows.find((item) => item.order_number != null)?.order_number,
+        rows: groupRows,
+        ...groupSummary(groupRows),
+      });
+      return;
+    }
+    const balance = balanceClusterOf.get(row.id);
+    if (balance && balance.rows.length > 1) {
+      if (emitted.has(balance.id)) return;
+      emitted.add(balance.id);
+      entries.push({
+        type: "group", groupKind: "balance", id: balance.id,
+        rows: balance.rows,
+        ...groupSummary(balance.rows),
+      });
+      return;
+    }
+    entries.push({ type: "single", id: row.id, row, rows: [row] });
+  });
+  return entries;
+};

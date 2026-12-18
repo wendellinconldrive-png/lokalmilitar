@@ -10,7 +10,7 @@ import ProductSearchSelect from "@/components/ProductSearchSelect";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { useAuth } from "@/contexts/AuthContext";
-import { getStockHistoryRows } from "@/lib/stockHistory";
+import { getStockHistoryRows, groupStockHistoryRows } from "@/lib/stockHistory";
 import { newIdempotencyKey } from "@/lib/idempotency";
 import { buildStockPrintHtml } from "@/lib/stockPrint";
 import { buildReconciliationHtml, buildReportHtml, buildShelfLabelsHtml } from "@/lib/reportPrint";
@@ -76,6 +76,7 @@ export default function Stock() {
   const [q, setQ] = useState("");
   const deferredQ = useDeferredValue(q);
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
+  const [expandedHistoryGroups, setExpandedHistoryGroups] = useState(() => new Set());
   const [cat, setCat] = useState(params.get("cat") || "");
   const [subcategory, setSubcategory] = useState("");
   const [onlyLow, setOnlyLow] = useState(params.get("low") === "1");
@@ -412,6 +413,13 @@ export default function Stock() {
     ));
   }, [movements, orders, q]);
 
+  const historyEntries = useMemo(() => groupStockHistoryRows(movs), [movs]);
+  const toggleHistoryGroup = (id) => setExpandedHistoryGroups((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const toggleStockGroup = (id) => setExpandedGroups((current) => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id);
@@ -429,6 +437,116 @@ export default function Stock() {
     setForm({ ...BLANK, kind: "SAIDA", product_id: row.product_id, size: row.size || "" });
     setModal("out");
   };
+
+  const renderHistoryRow = (m, nested) => (
+      <tr key={m.id} className={nested ? "bg-black/[0.03]" : undefined}>
+        <td className="text-xs whitespace-nowrap">{formatDate(m.created_at)}</td>
+        <td>
+          <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
+          {m.isReversed && <div className="text-xs text-purple-900 mt-1">Estornado</div>}
+        </td>
+        <td className={`font-head ${nested ? "pl-10" : ""}`}>{m.product_name}{m.order_id && <button className="ml-2 inline-flex items-center gap-1 text-xs underline" onClick={() => printOrder(m.order_id)} title="Abrir impressão A4 do pedido"><ExternalLink size={12} />Pedido #{m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}</button>}</td>
+        <td><span className="chip">{m.size}</span></td>
+        <td>
+          <div>{m.qty}</div>
+          {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
+            <div className="text-xs whitespace-nowrap text-neutral-500">
+              Saldo {m.previous_quantity} → {m.quantity_after}
+            </div>
+          )}
+          {m.groupedCount > 1 && <div className="text-xs text-neutral-500">{m.groupedCount} movimentações</div>}
+        </td>
+        <td>
+          {m.expectedQty == null ? "—" : (
+            <span className={m.reconciliation === "matched" ? "text-green-800" : "font-semibold text-red-700"} data-testid="stock-history-reconciliation">
+              {m.expectedQty}
+              {m.reconciliation === "matched" ? " · OK" : m.reconciliation === "missing" ? " · Sem saída" : ` · Histórico ${m.qty > m.expectedQty ? "+" : ""}${m.qty - m.expectedQty}`}
+            </span>
+          )}
+        </td>
+        <td className="text-sm">
+          {m.reason}
+          {m.stock_sync_ignored && (
+            <span className="ml-1 text-xs text-neutral-500" title="A baixa foi mantida quando o pedido voltou para Anotado">
+              (baixa mantida; pedido em Anotado)
+            </span>
+          )}
+        </td>
+        <td className="text-sm">
+          {m.created_by_name || "—"}
+          {m.reversed_by_name && <div className="text-xs text-neutral-500">Estornado por {m.reversed_by_name}</div>}
+        </td>
+        <td>{m.nf}</td>
+        <td className="whitespace-nowrap">
+          {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
+            <button
+              className="text-xs underline mr-2 disabled:opacity-50"
+              onClick={() => repairOrderStock(m.order_id)}
+              disabled={repairingOrders.has(m.order_id)}
+              data-testid={`repair-order-stock-${m.order_id}`}
+            >
+              {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
+            </button>
+          )}
+          {!m.order_id && !m.isReversed && !m.isReversal && <button className="p-1 hover:bg-purple-100 rounded" onClick={() => delMov(m.id)} aria-label="Estornar movimentação" title="Estornar movimentação"><RotateCcw size={14} /></button>}
+        </td>
+      </tr>
+  );
+
+  const renderHistoryCard = (m, nested) => (
+      <article key={m.id} className={`lm-record-card ${nested ? "lm-history-nested" : ""}`}>
+        <div className="lm-record-head">
+          <span className="lm-record-title">{m.product_name}</span>
+          <span className="lm-record-date">{formatDate(m.created_at)}</span>
+        </div>
+        <div className="lm-record-badges">
+          <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
+          {m.isReversed && <span className="lm-record-badge">Estornado</span>}
+          <span className="lm-record-badge">Tam. {m.size || "—"}</span>
+          <span className="lm-record-badge">Qtd. {m.qty}</span>
+          {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
+            <span className="lm-record-badge">Saldo {m.previous_quantity} → {m.quantity_after}</span>
+          )}
+          {m.groupedCount > 1 && <span className="lm-record-badge">{m.groupedCount} movimentações</span>}
+        </div>
+        {(m.reason || m.nf || m.created_by_name || m.reversed_by_name) && (
+          <p className="lm-record-meta">
+            {[m.reason, m.nf ? `NF ${m.nf}` : "", m.created_by_name ? `por ${m.created_by_name}` : "", m.reversed_by_name ? `estornado por ${m.reversed_by_name}` : ""].filter(Boolean).join(" · ")}
+            {m.stock_sync_ignored && <span> (baixa mantida; pedido voltou para Anotado sem movimentar)</span>}
+          </p>
+        )}
+        {m.expectedQty != null && (
+          <p className={`lm-record-meta ${m.reconciliation === "matched" ? "" : "font-semibold text-red-700"}`} data-testid="stock-history-reconciliation">
+            Venda esperada: {m.expectedQty}
+            {m.reconciliation === "matched" ? " · OK" : m.reconciliation === "missing" ? " · Sem saída" : ` · Histórico ${m.qty > m.expectedQty ? "+" : ""}${m.qty - m.expectedQty}`}
+          </p>
+        )}
+        <div className="lm-record-foot">
+            <span className="lm-record-meta">
+              {m.order_id ? `Pedido #${m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}` : "Movimentação manual"}
+            </span>
+            <div className="lm-record-actions">
+              {m.order_id && (
+                <button type="button" className="lm-card-act" aria-label="Abrir impressão A4 do pedido" title="Imprimir pedido" onClick={() => printOrder(m.order_id)}><ExternalLink size={16} /></button>
+              )}
+              {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
+                <button
+                  type="button"
+                  className="lm-btn lm-btn-outline"
+                  onClick={() => repairOrderStock(m.order_id)}
+                  disabled={repairingOrders.has(m.order_id)}
+                  data-testid={`repair-order-stock-${m.order_id}`}
+                >
+                  {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
+                </button>
+              )}
+              {!m.order_id && !m.isReversed && !m.isReversal && (
+                <button type="button" className="lm-card-act danger" aria-label="Estornar movimentação" title="Estornar movimentação" onClick={() => delMov(m.id)}><RotateCcw size={16} /></button>
+              )}
+            </div>
+        </div>
+      </article>
+  );
 
   return (
     <div data-testid="stock-page">
@@ -595,60 +713,46 @@ export default function Stock() {
           </div>
         ) : (
           <div className="lm-cards" data-testid="stock-history-cards">
-            {movs.map((m) => (
-              <article key={m.id} className="lm-record-card">
-                <div className="lm-record-head">
-                  <span className="lm-record-title">{m.product_name}</span>
-                  <span className="lm-record-date">{formatDate(m.created_at)}</span>
-                </div>
-                <div className="lm-record-badges">
-                  <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
-                  {m.isReversed && <span className="lm-record-badge">Estornado</span>}
-                  <span className="lm-record-badge">Tam. {m.size || "—"}</span>
-                  <span className="lm-record-badge">Qtd. {m.qty}</span>
-                  {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
-                    <span className="lm-record-badge">Saldo {m.previous_quantity} → {m.quantity_after}</span>
-                  )}
-                  {m.groupedCount > 1 && <span className="lm-record-badge">{m.groupedCount} movimentações</span>}
-                </div>
-                {(m.reason || m.nf || m.created_by_name || m.reversed_by_name) && (
-                  <p className="lm-record-meta">
-                    {[m.reason, m.nf ? `NF ${m.nf}` : "", m.created_by_name ? `por ${m.created_by_name}` : "", m.reversed_by_name ? `estornado por ${m.reversed_by_name}` : ""].filter(Boolean).join(" · ")}
-                    {m.stock_sync_ignored && <span> (baixa mantida; pedido voltou para Anotado sem movimentar)</span>}
-                  </p>
-                )}
-                {m.expectedQty != null && (
-                  <p className={`lm-record-meta ${m.reconciliation === "matched" ? "" : "font-semibold text-red-700"}`} data-testid="stock-history-reconciliation">
-                    Venda esperada: {m.expectedQty}
-                    {m.reconciliation === "matched" ? " · OK" : m.reconciliation === "missing" ? " · Sem saída" : ` · Histórico ${m.qty > m.expectedQty ? "+" : ""}${m.qty - m.expectedQty}`}
-                  </p>
-                )}
-                <div className="lm-record-foot">
-                    <span className="lm-record-meta">
-                      {m.order_id ? `Pedido #${m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}` : "Movimentação manual"}
+            {historyEntries.map((entry) => {
+              if (entry.type === "single") return renderHistoryCard(entry.row, false);
+              const isExpanded = expandedHistoryGroups.has(entry.id);
+              const title = entry.groupKind === "order"
+                ? `Pedido #${entry.order_number ?? ""}`
+                : "Balanço — conferência de estoque";
+              return (
+                <article key={entry.id} className="lm-record-card" data-testid={`history-group-${entry.id}`}>
+                  <div className="lm-record-head">
+                    <span className="lm-record-title">{title}</span>
+                    <span className="flex items-center">
+                      <span className="lm-record-date">{formatDate(entry.created_at)}</span>
+                      <button
+                        type="button"
+                        className="lm-record-expand"
+                        onClick={() => toggleHistoryGroup(entry.id)}
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? "Ocultar" : "Mostrar"} movimentações de ${title}`}
+                        title={`${isExpanded ? "Ocultar" : "Mostrar"} movimentações`}
+                        data-testid={`toggle-history-group-${entry.id}`}
+                      >
+                        <ChevronDown size={18} className={`transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+                      </button>
                     </span>
-                    <div className="lm-record-actions">
-                      {m.order_id && (
-                        <button type="button" className="lm-card-act" aria-label="Abrir impressão A4 do pedido" title="Imprimir pedido" onClick={() => printOrder(m.order_id)}><ExternalLink size={16} /></button>
-                      )}
-                      {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
-                        <button
-                          type="button"
-                          className="lm-btn lm-btn-outline"
-                          onClick={() => repairOrderStock(m.order_id)}
-                          disabled={repairingOrders.has(m.order_id)}
-                          data-testid={`repair-order-stock-${m.order_id}`}
-                        >
-                          {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
-                        </button>
-                      )}
-                      {!m.order_id && !m.isReversed && !m.isReversal && (
-                        <button type="button" className="lm-card-act danger" aria-label="Estornar movimentação" title="Estornar movimentação" onClick={() => delMov(m.id)}><RotateCcw size={16} /></button>
-                      )}
+                  </div>
+                  <div className="lm-record-badges">
+                    <span className={`badge ${KIND_STYLE[entry.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[entry.historyKind] || entry.historyKind}</span>
+                    <span className="lm-record-badge">{entry.itemCount} {entry.itemCount === 1 ? "item" : "itens"}</span>
+                    <span className="lm-record-badge">{entry.totalPieces} {entry.totalPieces === 1 ? "peça" : "peças"}</span>
+                    {entry.hasMismatch && <span className="lm-record-badge late">Conferir baixa</span>}
+                  </div>
+                  {entry.users.length > 0 && <p className="lm-record-meta">por {entry.users.join(", ")}</p>}
+                  {isExpanded && (
+                    <div className="lm-history-group-items">
+                      {entry.rows.map((m) => renderHistoryCard(m, true))}
                     </div>
-                </div>
-              </article>
-            ))}
+                  )}
+                </article>
+              );
+            })}
             {movs.length === 0 && <div className="lm-cards-empty">Sem movimentações.</div>}
           </div>
         )
@@ -741,60 +845,70 @@ export default function Stock() {
           <table className="lm-table">
             <thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th>Tam</th><th>Qtd.</th><th>Venda</th><th>Motivo</th><th>Usuário</th><th>NF</th><th></th></tr></thead>
             <tbody>
-              {movs.map((m) => (
-                <tr key={m.id}>
-                  <td className="text-xs whitespace-nowrap">{formatDate(m.created_at)}</td>
-                  <td>
-                    <span className={`badge ${KIND_STYLE[m.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[m.historyKind] || m.historyKind}</span>
-                    {m.isReversed && <div className="text-xs text-purple-900 mt-1">Estornado</div>}
-                  </td>
-                  <td className="font-head">{m.product_name}{m.order_id && <button className="ml-2 inline-flex items-center gap-1 text-xs underline" onClick={() => printOrder(m.order_id)} title="Abrir impressão A4 do pedido"><ExternalLink size={12} />Pedido #{m.order_number || orders.find((o) => o.id === m.order_id)?.number || ""}</button>}</td>
-                  <td><span className="chip">{m.size}</span></td>
-                  <td>
-                    <div>{m.qty}</div>
-                    {m.groupedCount === 1 && m.previous_quantity != null && m.quantity_after != null && (
-                      <div className="text-xs whitespace-nowrap text-neutral-500">
-                        Saldo {m.previous_quantity} → {m.quantity_after}
-                      </div>
-                    )}
-                    {m.groupedCount > 1 && <div className="text-xs text-neutral-500">{m.groupedCount} movimentações</div>}
-                  </td>
-                  <td>
-                    {m.expectedQty == null ? "—" : (
-                      <span className={m.reconciliation === "matched" ? "text-green-800" : "font-semibold text-red-700"} data-testid="stock-history-reconciliation">
-                        {m.expectedQty}
-                        {m.reconciliation === "matched" ? " · OK" : m.reconciliation === "missing" ? " · Sem saída" : ` · Histórico ${m.qty > m.expectedQty ? "+" : ""}${m.qty - m.expectedQty}`}
-                      </span>
-                    )}
-                  </td>
-                  <td className="text-sm">
-                    {m.reason}
-                    {m.stock_sync_ignored && (
-                      <span className="ml-1 text-xs text-neutral-500" title="A baixa foi mantida quando o pedido voltou para Anotado">
-                        (baixa mantida; pedido em Anotado)
-                      </span>
-                    )}
-                  </td>
-                  <td className="text-sm">
-                    {m.created_by_name || "—"}
-                    {m.reversed_by_name && <div className="text-xs text-neutral-500">Estornado por {m.reversed_by_name}</div>}
-                  </td>
-                  <td>{m.nf}</td>
-                  <td className="whitespace-nowrap">
-                    {isAdmin && m.order_id && m.reconciliation && m.reconciliation !== "matched" && (
-                      <button
-                        className="text-xs underline mr-2 disabled:opacity-50"
-                        onClick={() => repairOrderStock(m.order_id)}
-                        disabled={repairingOrders.has(m.order_id)}
-                        data-testid={`repair-order-stock-${m.order_id}`}
-                      >
-                        {repairingOrders.has(m.order_id) ? "Corrigindo..." : "Corrigir baixa"}
-                      </button>
-                    )}
-                    {!m.order_id && !m.isReversed && !m.isReversal && <button className="p-1 hover:bg-purple-100 rounded" onClick={() => delMov(m.id)} aria-label="Estornar movimentação" title="Estornar movimentação"><RotateCcw size={14} /></button>}
-                  </td>
-                </tr>
-              ))}
+              {historyEntries.map((entry) => {
+                if (entry.type === "single") return renderHistoryRow(entry.row, false);
+                const isExpanded = expandedHistoryGroups.has(entry.id);
+                const title = entry.groupKind === "order"
+                  ? `Pedido #${entry.order_number ?? ""}`
+                  : "Balanço — conferência de estoque";
+                return (
+                  <React.Fragment key={entry.id}>
+                    <tr data-testid={`history-group-${entry.id}`}>
+                      <td className="text-xs whitespace-nowrap">{formatDate(entry.created_at)}</td>
+                      <td>
+                        <span className={`badge ${KIND_STYLE[entry.historyKind] || "bg-neutral-200"}`}>{KIND_LABEL[entry.historyKind] || entry.historyKind}</span>
+                      </td>
+                      <td className="font-head">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-neutral-200"
+                            onClick={() => toggleHistoryGroup(entry.id)}
+                            aria-expanded={isExpanded}
+                            aria-label={`${isExpanded ? "Ocultar" : "Mostrar"} movimentações de ${title}`}
+                            title={`${isExpanded ? "Ocultar" : "Mostrar"} movimentações`}
+                            data-testid={`toggle-history-group-${entry.id}`}
+                          >
+                            <ChevronDown size={14} className={`transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+                          </button>
+                          <span>{title}</span>
+                          {entry.groupKind === "order" && (
+                            <button className="ml-2 inline-flex items-center gap-1 text-xs underline" onClick={() => printOrder(entry.order_id)} title="Abrir impressão A4 do pedido"><ExternalLink size={12} />Imprimir</button>
+                          )}
+                        </div>
+                      </td>
+                      <td><span className="chip">{entry.itemCount} {entry.itemCount === 1 ? "item" : "itens"}</span></td>
+                      <td>
+                        <div>{entry.totalPieces}</div>
+                        <div className="text-xs text-neutral-500">{entry.totalPieces === 1 ? "peça" : "peças"}</div>
+                      </td>
+                      <td>
+                        {entry.groupKind === "order"
+                          ? (entry.hasMismatch
+                            ? <span className="font-semibold text-red-700">Conferir baixa</span>
+                            : <span className="text-green-800">OK</span>)
+                          : "—"}
+                      </td>
+                      <td className="text-sm">{entry.groupKind === "order" ? "Movimentações do pedido" : "Ajuste por conferência de estoque"}</td>
+                      <td className="text-sm">{entry.users.join(", ") || "—"}</td>
+                      <td>—</td>
+                      <td className="whitespace-nowrap">
+                        {isAdmin && entry.groupKind === "order" && entry.hasMismatch && (
+                          <button
+                            className="text-xs underline mr-2 disabled:opacity-50"
+                            onClick={() => repairOrderStock(entry.order_id)}
+                            disabled={repairingOrders.has(entry.order_id)}
+                            data-testid={`repair-order-stock-${entry.order_id}`}
+                          >
+                            {repairingOrders.has(entry.order_id) ? "Corrigindo..." : "Corrigir baixa"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {isExpanded && entry.rows.map((m) => renderHistoryRow(m, true))}
+                  </React.Fragment>
+                );
+              })}
               {movs.length === 0 && <tr><td colSpan={10} className="text-center text-neutral-500 py-8">Sem movimentações.</td></tr>}
             </tbody>
           </table>

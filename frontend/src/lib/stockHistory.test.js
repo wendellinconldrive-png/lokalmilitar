@@ -311,3 +311,62 @@ describe("getStockHistoryRows", () => {
     expect(rows[0].previous_quantity).toBeUndefined();
   });
 });
+
+import { groupStockHistoryRows } from "./stockHistory";
+
+describe("groupStockHistoryRows", () => {
+  const row = (overrides) => ({
+    id: "m", product_name: "Produto", size: "M", qty: 1,
+    kind: "SAIDA", historyKind: "SAIDA", created_at: "2026-12-17T10:37:00",
+    ...overrides,
+  });
+
+  it("groups movements of the same order, keeping chronological position", () => {
+    const entries = groupStockHistoryRows([
+      row({ id: "a", order_id: "o1", order_number: 167, qty: 1, created_at: "2026-12-17T10:37:00", created_by_name: "wendel" }),
+      row({ id: "b", order_id: "o1", order_number: 167, qty: 2, created_at: "2026-12-17T10:37:00", created_by_name: "wendel" }),
+      row({ id: "c", order_id: "o2", order_number: 164, qty: 1, created_at: "2026-12-16T15:58:00" }),
+    ]);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      type: "group", groupKind: "order", order_number: 167,
+      itemCount: 2, totalPieces: 3, historyKind: "SAIDA", users: ["wendel"],
+    });
+    expect(entries[0].rows.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(entries[1]).toMatchObject({ type: "single", row: { id: "c" } });
+  });
+
+  it("groups balance adjustments from the same session within 10 minutes", () => {
+    const balance = (id, created_at, qty = 1) => row({
+      id, created_at, qty, kind: "ENTRADA", historyKind: "BALANCO",
+      reason: "Ajuste por conferência de estoque",
+    });
+    const entries = groupStockHistoryRows([
+      balance("b1", "2026-12-16T14:40:30", 8),
+      balance("b2", "2026-12-16T14:40:00", 1),
+      balance("b3", "2026-12-16T14:32:00", 1),
+      balance("b4", "2026-12-16T16:13:00", 8),
+    ].sort((x, y) => y.created_at.localeCompare(x.created_at)));
+    const groups = entries.filter((entry) => entry.type === "group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ groupKind: "balance", itemCount: 3, totalPieces: 10 });
+    expect(entries.find((entry) => entry.row?.id === "b4")).toBeTruthy();
+  });
+
+  it("does not group balance across days or manual movements", () => {
+    const entries = groupStockHistoryRows([
+      row({ id: "b1", historyKind: "BALANCO", kind: "ENTRADA", created_at: "2026-12-16T23:58:00" }),
+      row({ id: "b2", historyKind: "BALANCO", kind: "ENTRADA", created_at: "2026-12-17T00:03:00" }),
+      row({ id: "manual", historyKind: "ENTRADA", kind: "ENTRADA", created_at: "2026-12-17T00:04:00" }),
+    ].sort((x, y) => y.created_at.localeCompare(x.created_at)));
+    expect(entries.every((entry) => entry.type === "single")).toBe(true);
+  });
+
+  it("flags mismatch inside an order group so the alert is not hidden", () => {
+    const entries = groupStockHistoryRows([
+      row({ id: "a", order_id: "o1", order_number: 9, reconciliation: "matched" }),
+      row({ id: "b", order_id: "o1", order_number: 9, reconciliation: "missing", kind: "SEM_BAIXA", historyKind: "SEM_BAIXA", qty: 0 }),
+    ]);
+    expect(entries[0]).toMatchObject({ type: "group", hasMismatch: true });
+  });
+});
