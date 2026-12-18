@@ -350,3 +350,58 @@ def test_geocode_degrades_to_cep_point_instead_of_error(monkeypatch):
     )
     assert result[2] == "CEP localizado"
     assert result[3] == "cep"
+
+
+def test_depot_attempts_start_structured_without_complement():
+    # Regressão: texto livre com "LOJA H" + CEP sem hífen volta vazio do
+    # Nominatim e derrubava a distância de qualquer cadastro.
+    from server import _depot_geocode_attempts
+
+    attempts = _depot_geocode_attempts(
+        "RUA EXEMPLO 550, LOJA H, CEP 20000000"
+    )
+    first = attempts[0][0]
+    assert first["street"] == "RUA EXEMPLO 550"
+    assert first["city"] == "Rio de Janeiro"
+    assert first["postalcode"] == "20000-000"
+    assert all("LOJA" not in str(query) for query, _p, _l in attempts[:3])
+
+
+def test_depot_geocode_uses_structured_attempt(monkeypatch):
+    from server import _geocode_depot
+    import json as _json
+
+    seen = []
+
+    def fake_query(params_json):
+        params = _json.loads(params_json)
+        seen.append(params)
+        if params.get("street"):
+            return (-22.87, -43.41, "Depósito localizado")
+        return None
+
+    monkeypatch.setattr("server._geocode_query", fake_query)
+    result = _geocode_depot("RUA EXEMPLO 550, LOJA H, CEP 20000000")
+    assert result[2] == "Depósito localizado"
+    assert seen[0].get("street")
+
+
+def test_distance_depot_error_is_not_masked_as_customer_address(monkeypatch):
+    async def depot_address():
+        return "Rua do Depósito, 1"
+
+    def missing_depot(_address):
+        raise HTTPException(404, "Não foi possível localizar o endereço do depósito")
+
+    monkeypatch.setattr("server._depot_address", depot_address)
+    monkeypatch.setattr("server._geocode_depot", missing_depot)
+    monkeypatch.setattr(
+        "server._geocode_destination",
+        lambda *_a: (-22.8, -43.3, "Rua Exemplo", "exact", "endereço completo"),
+    )
+    with pytest.raises(HTTPException, match="depósito") as error:
+        asyncio.run(calculate_customer_distance(
+            CustomerDistanceInput(address="Rua Exemplo, 123", cep="20000000"),
+            user={"id": "u1"},
+        ))
+    assert "Configurações" in error.value.detail

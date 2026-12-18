@@ -35,7 +35,8 @@ export const distanceKey = ({ cep, address_number: number, address }) =>
 
 export const shouldCalculateDistance = (editing, lastCalculatedKey) => {
   const cep = digitsOnly(editing?.cep);
-  if (cep.length !== 8 || !String(editing?.address_number || "").trim()) return false;
+  // Sem número também calcula: rua/CEP aproximado, nunca km zerado.
+  if (cep.length !== 8) return false;
   if (!String(editing?.address || "").trim()) return false;
   return distanceKey(editing) !== lastCalculatedKey;
 };

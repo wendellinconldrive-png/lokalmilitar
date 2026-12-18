@@ -1675,15 +1675,43 @@ async def _depot_address() -> str:
     address = str((settings or {}).get("address") or "").strip()
     return address or DEFAULT_DEPOT_ADDRESS
 
-def _geocode_depot(depot_address: str):
-    # "LOJA H" e complementos parecidos deslocam o ponto; tenta sem eles.
-    simplified = re.sub(r",?\s*LOJA\s+\w+", "", depot_address, flags=re.IGNORECASE).strip(" ,")
-    for candidate in dict.fromkeys([simplified, depot_address, DEFAULT_DEPOT_ADDRESS]):
+def _depot_geocode_attempts(depot_address: str):
+    """Consultas para localizar o depósito, da estruturada à genérica.
+
+    O texto livre com complemento ("LOJA H") e CEP sem hífen volta vazio do
+    Nominatim para o endereço do depósito — foi o que derrubava o cálculo de
+    distância de qualquer cliente/fornecedor com o erro genérico de endereço.
+    A consulta estruturada rua+cidade localiza normalmente.
+    """
+    attempts = []
+    for candidate in dict.fromkeys(
+        [depot_address, DEFAULT_DEPOT_ADDRESS, LEGACY_DEFAULT_DEPOT_ADDRESS]
+    ):
         if not candidate:
             continue
-        result = _geocode_query(json.dumps(
-            {"q": _build_depot_geocoding_address(candidate)}, sort_keys=True
-        ))
+        cep_match = re.search(r"(\d{5})-?(\d{3})", candidate)
+        cep = f"{cep_match.group(1)}{cep_match.group(2)}" if cep_match else ""
+        simplified = re.sub(r",?\s*LOJA\s+\w+", "", candidate, flags=re.IGNORECASE)
+        simplified = re.sub(r",?\s*CEP\s*[\d-]+", "", simplified, flags=re.IGNORECASE).strip(" ,")
+        parts = _parse_address_parts(simplified, {})
+        parts.setdefault("localidade", "Rio de Janeiro")
+        parts.setdefault("uf", "RJ")
+        # O primeiro segmento pode já trazer rua + número juntos.
+        attempts.extend(_destination_geocode_attempts(simplified, cep, parts))
+        attempts.append(({"q": _build_depot_geocoding_address(candidate)},
+                         "exact", "endereço completo"))
+    seen = set()
+    unique = []
+    for attempt, precision, label in attempts:
+        key = json.dumps(attempt, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            unique.append((attempt, precision, label))
+    return unique
+
+def _geocode_depot(depot_address: str):
+    for attempt, _precision, _label in _depot_geocode_attempts(depot_address):
+        result = _geocode_query(json.dumps(attempt, sort_keys=True))
         if result is not None:
             return result
     raise HTTPException(404, "Não foi possível localizar o endereço do depósito")
@@ -1835,18 +1863,26 @@ async def calculate_customer_distance(payload: CustomerDistanceInput, user: dict
         "address_number": payload.address_number,
     }
     depot_address = await _depot_address()
-    try:
-        origin, destination = await asyncio.gather(
-            asyncio.to_thread(_geocode_depot, depot_address),
-            asyncio.to_thread(_geocode_destination, payload.address, cep, parts),
-        )
-    except HTTPException as error:
-        if error.status_code == 404:
-            raise HTTPException(
-                404,
-                "Não foi possível localizar o endereço informado. Confira o endereço e o CEP.",
-            ) from error
-        raise
+    origin, destination = await asyncio.gather(
+        asyncio.to_thread(_geocode_depot, depot_address),
+        asyncio.to_thread(_geocode_destination, payload.address, cep, parts),
+        return_exceptions=True,
+    )
+    # Erro do depósito não pode se disfarçar de erro no endereço do cliente.
+    if isinstance(origin, HTTPException) and origin.status_code == 404:
+        raise HTTPException(
+            404,
+            "Não foi possível localizar o endereço do depósito. "
+            "Confira o endereço da Empresa em Configurações.",
+        ) from origin
+    if isinstance(destination, HTTPException) and destination.status_code == 404:
+        raise HTTPException(
+            404,
+            "Não foi possível localizar o endereço informado. Confira o endereço e o CEP.",
+        ) from destination
+    for result in (origin, destination):
+        if isinstance(result, BaseException):
+            raise result
     # Ida e volta de verdade numa chamada: depósito → destino → depósito.
     legs = await asyncio.to_thread(
         _osrm_route_legs_km,
