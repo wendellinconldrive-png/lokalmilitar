@@ -374,8 +374,8 @@ export default function AppLayout() {
         <button onClick={logout} aria-label="Sair"><LogOut size={18}/></button>
       </div>
 
-      <aside className={`lokal-sidebar no-print ${open ? "block" : "hidden"} md:block fixed md:static z-30 top-12 bottom-0 md:top-0 left-0 w-full sm:w-80 md:w-64 overflow-y-auto md:overflow-visible md:min-h-screen`}>
-        <div className="hidden md:flex h-[92px] items-start justify-center px-4 pt-6 border-b border-neutral-800" data-testid="sidebar-logo">
+      <aside className={`lokal-sidebar no-print ${open ? "block" : "hidden"} md:block fixed md:sticky z-30 top-12 bottom-0 md:top-0 left-0 w-full sm:w-80 md:w-56 shrink-0 overflow-y-auto md:h-screen md:max-h-screen`}>
+        <div className="hidden md:flex h-[56px] items-center justify-center px-4 border-b border-neutral-800" data-testid="sidebar-logo">
           <BrandMark align="center" compact />
         </div>
         <nav className="pb-2" aria-label="Menu principal">
@@ -389,10 +389,10 @@ export default function AppLayout() {
                   <NavLink key={it.to} to={it.to} end={it.end}
                     onClick={()=>setOpen(false)}
                     className={({ isActive }) =>
-                      `flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm ${isActive ? "active" : "text-neutral-300"}`
+                      `flex min-h-[32px] items-center gap-2.5 px-3.5 py-1 text-[12.5px] leading-tight ${isActive ? "active" : "text-neutral-300"}`
                     }
                     data-testid={`nav-${it.to.replace("/", "") || "dashboard"}`}>
-                    <it.icon size={17} className="shrink-0" />
+                    <it.icon size={15} className="shrink-0" />
                     <span>{it.label}</span>
                   </NavLink>
                 ))}
@@ -400,21 +400,21 @@ export default function AppLayout() {
             );
           })}
         </nav>
-        <div className="px-4 py-4 border-t border-neutral-800 mt-4">
+        <div className="px-3.5 py-2 border-t border-neutral-800 mt-1">
           <div className="text-[11px] font-mono text-neutral-400">{user?.name}</div>
           <div className="text-[10px] text-neutral-600 uppercase">{user?.role}</div>
           {user?.role === "admin" && (
-            <button onClick={enableCloseNotifications} className="mt-3 text-xs font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="enable-close-notifications">
+            <button onClick={enableCloseNotifications} className="mt-1.5 text-[11px] font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="enable-close-notifications">
               <Bell size={12}/> Ativar aviso das 18h50
             </button>
           )}
-          <button onClick={logout} className="mt-3 text-xs font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="btn-logout">
+          <button onClick={logout} className="mt-1.5 text-[11px] font-mono text-neutral-400 hover:text-white flex items-center gap-1" data-testid="btn-logout">
             <LogOut size={12}/> Sair
           </button>
         </div>
       </aside>
 
-      <main className="flex-1 p-4 md:p-6 pt-16 md:pt-6" style={{ background: "var(--system-bg-color)" }}>
+      <main className="flex-1 min-w-0 p-4 md:p-6 pt-16 md:pt-6" style={{ background: "var(--system-bg-color)" }}>
         <Suspense fallback={<PageLoading />}>
           <Outlet />
         </Suspense>
