@@ -1,17 +1,31 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { buildCustomerAddress, digitsOnly, formatCustomerCep } from "@/lib/customerFields";
+import {
+  buildCustomerAddress,
+  digitsOnly,
+  distanceKey,
+  formatCustomerCep,
+  shouldAutoLookupCep,
+  shouldCalculateDistance,
+} from "@/lib/customerFields";
 import { toast } from "sonner";
 
 export default function CustomerAddressFields({ editing, setEditing }) {
-  const [cepLookup, setCepLookup] = useState(null);
+  const cep = digitsOnly(editing.cep);
+  // Ao editar um cadastro existente, o CEP já é o consultado: não busca de
+  // novo ao abrir, mas qualquer mudança de CEP/endereço recalcula.
+  const [cepLookup, setCepLookup] = useState(() => (cep.length === 8 ? cep : null));
   const [baseAddress, setBaseAddress] = useState(null);
+  const [locatedAddress, setLocatedAddress] = useState("");
+  const [routeKm, setRouteKm] = useState(null);
   const [loadingCep, setLoadingCep] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const cepRequest = useRef(0);
   const pendingCep = useRef(null);
   const distanceRequest = useRef(0);
-  const cep = digitsOnly(editing.cep);
+  const lastDistanceKey = useRef(
+    editing.distance_km ? distanceKey(editing) : "",
+  );
 
   const lookupCep = async (value) => {
     const normalizedCep = digitsOnly(value);
@@ -23,8 +37,6 @@ export default function CustomerAddressFields({ editing, setEditing }) {
     const requestId = ++cepRequest.current;
     pendingCep.current = normalizedCep;
     setLoadingCep(true);
-    distanceRequest.current += 1;
-    setCalculating(false);
     try {
       const { data } = await api.get(`/customers/cep/${normalizedCep}`);
       if (requestId !== cepRequest.current) return;
@@ -34,12 +46,9 @@ export default function CustomerAddressFields({ editing, setEditing }) {
         ...current,
         cep: normalizedCep,
         address: buildCustomerAddress(data, current.address_number, normalizedCep),
-        distance_km: "",
       }));
     } catch (error) {
       if (requestId === cepRequest.current) {
-        setBaseAddress(null);
-        setCepLookup(null);
         toast.error(error.response?.data?.detail || "Não foi possível consultar o CEP");
       }
     } finally {
@@ -50,8 +59,19 @@ export default function CustomerAddressFields({ editing, setEditing }) {
     }
   };
 
+  // Busca automática ao completar os 8 dígitos (com respiro para digitação).
   useEffect(() => {
-    if (cepLookup !== cep || cep.length !== 8 || !editing.address_number || !editing.address) return undefined;
+    if (!shouldAutoLookupCep(cep, cepLookup, pendingCep.current)) return undefined;
+    const timer = setTimeout(() => lookupCep(cep), 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cep, cepLookup]);
+
+  // Distância depósito → endereço → depósito; recalcula quando CEP, número
+  // ou endereço mudam, inclusive em cadastro existente editado à mão.
+  useEffect(() => {
+    if (!shouldCalculateDistance(editing, lastDistanceKey.current)) return undefined;
+    const key = distanceKey(editing);
     const requestId = ++distanceRequest.current;
     const timer = setTimeout(async () => {
       setCalculating(true);
@@ -59,45 +79,47 @@ export default function CustomerAddressFields({ editing, setEditing }) {
         const { data } = await api.post("/customers/distance", {
           address: editing.address,
           cep,
+          logradouro: baseAddress?.logradouro || null,
+          bairro: baseAddress?.bairro || null,
+          localidade: baseAddress?.localidade || null,
+          uf: baseAddress?.uf || null,
+          address_number: editing.address_number || null,
         });
         if (requestId !== distanceRequest.current) return;
-        setEditing((current) => ({ ...current, distance_km: data.distance_km }));
+        lastDistanceKey.current = key;
+        setLocatedAddress(data.located_address || "");
+        setRouteKm(data);
+        setEditing((current) => ({
+          ...current,
+          distance_km: data.distance_km,
+          round_trip_km: data.round_trip_km,
+        }));
       } catch (error) {
         if (requestId === distanceRequest.current) {
-          setEditing((current) => ({ ...current, distance_km: "" }));
           toast.error(error.response?.data?.detail || "Não foi possível calcular a distância");
         }
       } finally {
         if (requestId === distanceRequest.current) setCalculating(false);
       }
     }, 500);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [cepLookup, cep, editing.address_number, editing.address, setEditing]);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing.cep, editing.address_number, editing.address, baseAddress]);
 
   const changeCep = (value) => {
+    // Não apaga endereço nem distância a cada tecla: só troca o CEP e a
+    // busca automática atualiza o endereço quando completar 8 dígitos.
     const normalizedCep = digitsOnly(value).slice(0, 8);
-    cepRequest.current += 1;
-    pendingCep.current = null;
-    setLoadingCep(false);
-    setBaseAddress(null);
-    setCepLookup(null);
-    distanceRequest.current += 1;
-    setCalculating(false);
-    setEditing((current) => ({ ...current, cep: normalizedCep, address: "", distance_km: "" }));
+    if (normalizedCep !== cepLookup) setBaseAddress(null);
+    setEditing((current) => ({ ...current, cep: normalizedCep }));
   };
 
   const changeNumber = (value) => {
-    distanceRequest.current += 1;
-    setCalculating(false);
     setEditing((current) => ({
       ...current,
       address_number: value,
       address: baseAddress ? buildCustomerAddress(baseAddress, value, cep) : current.address,
-      distance_km: "",
     }));
-    if (!baseAddress && cep.length === 8 && pendingCep.current !== cep) lookupCep(cep);
   };
 
   return (
@@ -113,7 +135,6 @@ export default function CustomerAddressFields({ editing, setEditing }) {
               placeholder="00000-000"
               value={formatCustomerCep(cep)}
               onChange={(event) => changeCep(event.target.value)}
-              onBlur={() => cep.length === 8 && cepLookup !== cep && lookupCep(cep)}
               data-testid="field-cep"
             />
             <button type="button" className="lm-btn lm-btn-outline whitespace-nowrap" disabled={loadingCep} onClick={() => lookupCep(cep)}>
@@ -138,18 +159,25 @@ export default function CustomerAddressFields({ editing, setEditing }) {
           className="crud-input mt-1"
           aria-label="Endereço preenchido pelo CEP"
           value={editing.address ?? ""}
-          onChange={(event) => {
-            distanceRequest.current += 1;
-            setCalculating(false);
-            setEditing((current) => ({ ...current, address: event.target.value, distance_km: "" }));
-          }}
+          onChange={(event) => setEditing((current) => ({ ...current, address: event.target.value }))}
           data-testid="field-address"
         />
       </div>
       <p className="text-[11px] text-neutral-500">
-        Depósito: RUA SALUSTIANO SILVA 550, LOJA H, CEP 21745590. A distância é calculada pela rota de carro após informar o número.
+        O endereço é buscado automaticamente ao completar o CEP. A distância sai do
+        depósito (endereço da Empresa nas Configurações) pela rota de carro, ida e volta.
         {calculating ? " Calculando..." : " Rota: OSRM / OpenStreetMap."}
       </p>
+      {locatedAddress && (
+        <p className="text-[11px] text-neutral-600" data-testid="located-address">
+          Endereço localizado: {locatedAddress}
+          {routeKm && (
+            <> · Ida {Number(routeKm.one_way_km).toLocaleString("pt-BR")} km
+            · Volta {Number(routeKm.return_km).toLocaleString("pt-BR")} km
+            · Total {Number(routeKm.round_trip_km).toLocaleString("pt-BR")} km</>
+          )}
+        </p>
+      )}
     </div>
   );
 }

@@ -14,8 +14,13 @@ from server import (  # noqa: E402
     HTTPException,
     _build_destination_geocoding_address,
     _build_depot_geocoding_address,
+    _destination_geocode_attempts,
     _geocode_for_distance,
+    _nearest_neighbor_order,
+    _order_from_trip_waypoints,
     _prepare_trip,
+    calculate_customer_distance,
+    CustomerDistanceInput,
     mark_order_whatsapp_shared,
 )
 
@@ -31,13 +36,13 @@ def test_destination_geocoding_query_does_not_duplicate_formatted_cep():
         "21745590",
     )
 
-    assert query == "Rua Exemplo, 123, Centro, Rio de Janeiro - RJ, CEP 21745590, Brasil"
+    assert query == "Rua Exemplo, 123, Centro, Rio de Janeiro - RJ, CEP 21745-590, Brasil"
 
 
 def test_destination_geocoding_query_adds_missing_cep():
     query = _build_destination_geocoding_address("Rua Exemplo, 123", "21745590")
 
-    assert query == "Rua Exemplo, 123, CEP 21745590, Brasil"
+    assert query == "Rua Exemplo, 123, CEP 21745-590, Brasil"
 
 
 def test_distance_geocoding_error_identifies_the_address(monkeypatch):
@@ -85,8 +90,8 @@ def test_gnv_trip_calculates_fuel_in_cubic_meters(monkeypatch):
     assert trip["fuel_quantity_unit"] == "m³"
     assert trip["fuel_quantity"] == 5
     assert trip["fuel_quantities"] == {
-        "GNV": {"quantity": 5, "unit": "m³"},
-        "Gasolina": {"quantity": 4, "unit": "L"},
+        "GNV": {"quantity": 5, "unit": "m³", "amount": 10},
+        "Gasolina": {"quantity": 4, "unit": "L", "amount": 24},
     }
     assert trip["estimated_fuel_quantity"] == 4
     assert trip["fuel_consumption_by_type"] == {
@@ -131,8 +136,8 @@ def test_trip_uses_secondary_fuel_for_remaining_distance(monkeypatch):
 
     assert trip["estimated_fuel_quantity"] == 10
     assert trip["fuel_quantities"] == {
-        "GNV": {"quantity": 7, "unit": "m³"},
-        "Gasolina": {"quantity": 3, "unit": "L"},
+        "GNV": {"quantity": 7, "unit": "m³", "amount": 14},
+        "Gasolina": {"quantity": 3, "unit": "L", "amount": 18},
     }
     assert trip["fuel_consumption_by_type"] == {
         "GNV": {"quantity": 7, "unit": "m³", "distance_km": 70},
@@ -165,3 +170,143 @@ def test_order_whatsapp_share_records_time_and_count(monkeypatch):
 
     assert order["whatsapp_shared_at"]
     assert order["whatsapp_share_count"] == 2
+
+
+def test_destination_attempts_start_structured_and_fall_back_to_cep():
+    attempts = _destination_geocode_attempts(
+        "Rua Exemplo, 123, Centro, Rio de Janeiro - RJ, CEP 21745-590",
+        "21745590",
+        {"logradouro": "Rua Exemplo", "bairro": "Centro",
+         "localidade": "Rio de Janeiro", "uf": "RJ", "address_number": "123"},
+    )
+    assert attempts[0] == {
+        "street": "123 Rua Exemplo", "city": "Rio de Janeiro",
+        "postalcode": "21745-590", "country": "Brasil", "state": "RJ",
+    }
+    assert attempts[-1] == {"postalcode": "21745-590", "country": "Brasil"}
+
+
+def test_distance_returns_real_round_trip(monkeypatch):
+    async def depot_address():
+        return "Rua do Depósito, 1"
+
+    monkeypatch.setattr("server._depot_address", depot_address)
+    monkeypatch.setattr("server._geocode_depot", lambda _a: (-22.9, -43.4, "Depósito"))
+    monkeypatch.setattr(
+        "server._geocode_destination",
+        lambda *_a: (-22.8, -43.3, "Rua Exemplo, 123, Rio de Janeiro"),
+    )
+    # Ida 10,00 km e volta 11,50 km (mão única): total não é o dobro da ida.
+    monkeypatch.setattr("server._osrm_route_legs_km", lambda _c: [10.0, 11.5])
+
+    result = asyncio.run(calculate_customer_distance(
+        CustomerDistanceInput(address="Rua Exemplo, 123", cep="21745590"),
+        user={"id": "u1"},
+    ))
+    assert result == {
+        "distance_km": 10.0,
+        "one_way_km": 10.0,
+        "return_km": 11.5,
+        "round_trip_km": 21.5,
+        "located_address": "Rua Exemplo, 123, Rio de Janeiro",
+    }
+
+
+def test_trip_multi_destination_uses_circuit_not_double_each(monkeypatch):
+    class Collection:
+        def __init__(self, docs):
+            self.docs = docs
+
+        async def find_one(self, query, _projection=None):
+            return self.docs.get(query["id"])
+
+    class Database:
+        customers = Collection({
+            "c1": {"id": "c1", "name": "Cliente A", "address": "Rua A, 1",
+                   "cep": "20000000", "distance_km": 10, "round_trip_km": 21},
+            "c2": {"id": "c2", "name": "Cliente B", "address": "Rua B, 2",
+                   "cep": "20000001", "distance_km": 8, "round_trip_km": 17},
+        })
+        suppliers = Collection({})
+        vehicles = Collection({})
+        settings = Collection({})
+
+    async def circuit(_destinations):
+        return 25.4
+
+    monkeypatch.setattr("server.db", Database())
+    monkeypatch.setattr("server._trip_circuit_km", circuit)
+    trip = asyncio.run(_prepare_trip({
+        "destinations": [
+            {"destination_type": "cliente", "destination_id": "c1"},
+            {"destination_type": "cliente", "destination_id": "c2"},
+        ],
+    }))
+    # Circuito real (25,4), não 21 + 17 da soma ida-e-volta de cada um.
+    assert trip["km"] == 25.4
+
+
+def test_route_ordering_heuristics():
+    # Depósito 0; paradas 1,2,3. Melhor circuito: 0→2→1→3→0.
+    matrix = [
+        [0, 5, 1, 9],
+        [5, 0, 4, 2],
+        [1, 4, 0, 8],
+        [9, 2, 8, 0],
+    ]
+    assert _nearest_neighbor_order(matrix) == [2, 1, 3]
+    waypoints = [
+        {"waypoint_index": 0}, {"waypoint_index": 2},
+        {"waypoint_index": 1}, {"waypoint_index": 3},
+    ]
+    assert _order_from_trip_waypoints(waypoints, 3) == [2, 1, 3]
+    assert _order_from_trip_waypoints([{"waypoint_index": 0}], 3) is None
+
+
+def test_trip_total_closes_with_two_fuels(monkeypatch):
+    class Collection:
+        def __init__(self, document=None):
+            self.document = document
+
+        async def find_one(self, *_args, **_kwargs):
+            return self.document
+
+    class Database:
+        vehicles = Collection({"id": "v1", "name": "Carro", "fuel_types": ["Gasolina", "GNV"],
+                               "avg_consumption": 10})
+        settings = Collection({"fuel_prices": {"Gasolina": 6, "GNV": 2}})
+        customers = Collection()
+        suppliers = Collection()
+
+    monkeypatch.setattr("server.db", Database())
+    trip = asyncio.run(_prepare_trip({
+        "vehicle_id": "v1", "fuel_type": "Gasolina", "km": 100,
+        "amount": 20, "daily_allowance": 50,
+        "fuelings": [
+            {"fuel_type": "Gasolina", "amount": 14, "price_per_unit": 6},
+            {"fuel_type": "GNV", "amount": 20, "price_per_unit": 2},
+        ],
+        "tolls": [{"description": "Praça A", "amount": 12.5}],
+    }))
+    assert trip["fuel_quantities"]["Gasolina"]["amount"] == 14
+    assert trip["fuel_quantities"]["GNV"]["amount"] == 20
+    assert trip["fuel_cost"] == 34
+    # 34 combustíveis + 12,50 pedágios + 50 diária + 20 outros = 116,50
+    assert trip["total_cost"] == 116.5
+    assert trip["cost_per_km"] == 1.17
+
+
+def test_trip_rejects_negative_amounts(monkeypatch):
+    class Collection:
+        async def find_one(self, *_args, **_kwargs):
+            return None
+
+    class Database:
+        vehicles = Collection()
+        settings = Collection()
+        customers = Collection()
+        suppliers = Collection()
+
+    monkeypatch.setattr("server.db", Database())
+    with pytest.raises(HTTPException, match="não negativo"):
+        asyncio.run(_prepare_trip({"km": -5}))

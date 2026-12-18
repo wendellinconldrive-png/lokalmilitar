@@ -15,6 +15,7 @@ import useSubmitLock from "@/hooks/useSubmitLock";
 import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
 import { applySizeGrade, gradeQuantitiesFromItems, mergeDuplicateItems, newIdempotencyKey, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
+import { formatRouteKm, selectDeliveryRouteOrders } from "@/lib/deliveryRoute";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
@@ -71,6 +72,10 @@ export default function Orders({ mode }) {
   const [filterWhatsapp, setFilterWhatsapp] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
   const [filtersDialogOpen, setFiltersDialogOpen] = useState(false);
+  const [routeDialogOpen, setRouteDialogOpen] = useState(false);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeResult, setRouteResult] = useState(null);
+  const [routeError, setRouteError] = useState("");
   const [pendingStatusChange, setPendingStatusChange] = useState(null);
   const [updatingBulkStatus, setUpdatingBulkStatus] = useState(false);
   const [syncingSelectedStock, setSyncingSelectedStock] = useState(false);
@@ -986,6 +991,27 @@ export default function Orders({ mode }) {
 
   const cust = (id) => customers.find(c=>c.id===id);
 
+  const deliveryRouteOrders = useMemo(
+    () => (isTrocas ? [] : selectDeliveryRouteOrders(orders, localDateValue())),
+    [orders, isTrocas],
+  );
+  const openDeliveryRoute = async () => {
+    setRouteDialogOpen(true);
+    setRouteLoading(true);
+    setRouteError("");
+    setRouteResult(null);
+    try {
+      const { data } = await api.post("/orders/delivery-route", {
+        order_ids: deliveryRouteOrders.map((order) => order.id),
+      });
+      setRouteResult(data);
+    } catch (error) {
+      setRouteError(error.response?.data?.detail || "Não foi possível calcular a rota do dia");
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
   const toggleOrderSelection = (orderId) => setSelectedOrderIds((current) => (
     current.includes(orderId) ? current.filter((id) => id !== orderId) : [...current, orderId]
   ));
@@ -1116,9 +1142,72 @@ export default function Orders({ mode }) {
               <SlidersHorizontal size={14} /> Filtros e ações em lote
               {activeOrderFilterCount > 0 && <span className="lm-filter-badge" data-testid="open-order-tools-count">{activeOrderFilterCount}</span>}
             </button>
+            {deliveryRouteOrders.length >= 2 && (
+              <button
+                type="button"
+                className="lm-btn lm-btn-olive"
+                onClick={openDeliveryRoute}
+                data-testid="open-delivery-route"
+              >
+                <Truck size={14} /> Rota do dia ({deliveryRouteOrders.length})
+              </button>
+            )}
             {ordersLoaded && <span className="text-xs text-neutral-500" aria-live="polite">{shownOrders.length} pedido{shownOrders.length === 1 ? "" : "s"}</span>}
           </div>
 
+
+          <Dialog open={routeDialogOpen} onOpenChange={setRouteDialogOpen}>
+            <DialogContent className="w-[95vw] max-w-lg max-h-[90vh] overflow-y-auto" data-testid="delivery-route-dialog">
+              <DialogHeader>
+                <DialogTitle className="font-head">Rota do dia — ordem sugerida</DialogTitle>
+              </DialogHeader>
+              {routeLoading && <p className="text-sm text-neutral-600">Calculando a melhor sequência de entregas...</p>}
+              {routeError && (
+                <div className="space-y-2">
+                  <p className="text-sm text-red-700">{routeError}</p>
+                  <button type="button" className="lm-btn lm-btn-outline" onClick={openDeliveryRoute}>Tentar novamente</button>
+                </div>
+              )}
+              {routeResult && (
+                <div className="space-y-3">
+                  <p className="text-xs text-neutral-500">Saindo do depósito e voltando ao depósito, na sequência que percorre menos quilômetros. Nenhum pedido é alterado.</p>
+                  <ol className="space-y-2">
+                    {routeResult.stops.map((stop) => (
+                      <li key={stop.position} className="lm-card p-3" data-testid={`delivery-route-stop-${stop.position}`}>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-head text-sm">{stop.position}ª entrega · {stop.customer_name}</span>
+                          <span className="text-xs text-neutral-500 whitespace-nowrap">+{formatRouteKm(stop.leg_km)}</span>
+                        </div>
+                        <p className="text-xs text-neutral-600 mt-1">
+                          Pedido{stop.orders.length > 1 ? "s" : ""} {stop.orders.map((item) => `#${item.order_number}`).join(", ")}
+                          {" · "}{stop.address}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 mt-1">Acumulado: {formatRouteKm(stop.cumulative_km)}</p>
+                      </li>
+                    ))}
+                  </ol>
+                  {routeResult.stops.length > 0 && (
+                    <p className="text-sm">
+                      Volta ao depósito: {formatRouteKm(routeResult.return_leg_km)}
+                      {" · "}<strong>Total da rota: {formatRouteKm(routeResult.total_km)}</strong>
+                    </p>
+                  )}
+                  {routeResult.unlocated?.length > 0 && (
+                    <div className="lm-card p-3" data-testid="delivery-route-unlocated">
+                      <p className="font-head text-sm mb-1">Fora da rota</p>
+                      <ul className="text-xs text-neutral-600 space-y-1">
+                        {routeResult.unlocated.map((item) => (
+                          <li key={item.order_id}>
+                            Pedido #{item.order_number} · {item.customer_name} — {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </DialogContent>
+          </Dialog>
           <Dialog open={filtersDialogOpen} onOpenChange={setFiltersDialogOpen}>
         <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] overflow-y-auto" data-testid="order-tools-dialog">
           <DialogHeader>

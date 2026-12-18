@@ -21,3 +21,21 @@ export const buildCustomerAddress = (details, number, cep) => {
   const locality = [details.localidade, details.uf].filter(Boolean).join(" - ");
   return [street, details.bairro, locality, `CEP ${formatCustomerCep(cep)}`].filter(Boolean).join(", ");
 };
+
+// Busca automática: dispara ao completar 8 dígitos, uma vez por CEP.
+export const shouldAutoLookupCep = (cep, lastLookedUpCep, pendingCep) => {
+  const digits = digitsOnly(cep);
+  return digits.length === 8 && digits !== digitsOnly(lastLookedUpCep) && digits !== digitsOnly(pendingCep);
+};
+
+// Chave do cálculo de distância: muda quando CEP/número/endereço muda,
+// inclusive ao editar um cadastro existente.
+export const distanceKey = ({ cep, address_number: number, address }) =>
+  [digitsOnly(cep), String(number || "").trim(), String(address || "").trim()].join("|");
+
+export const shouldCalculateDistance = (editing, lastCalculatedKey) => {
+  const cep = digitsOnly(editing?.cep);
+  if (cep.length !== 8 || !String(editing?.address_number || "").trim()) return false;
+  if (!String(editing?.address || "").trim()) return false;
+  return distanceKey(editing) !== lastCalculatedKey;
+};
