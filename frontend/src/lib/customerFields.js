@@ -40,3 +40,23 @@ export const shouldCalculateDistance = (editing, lastCalculatedKey) => {
   if (!String(editing?.address || "").trim()) return false;
   return distanceKey(editing) !== lastCalculatedKey;
 };
+
+// Complemento de moradia para exibição na entrega. Não entra no endereço
+// geocodificado nem na distância.
+export const formatAddressComplement = (customer) => {
+  if (!customer) return "";
+  if (customer.housing_type === "APARTAMENTO") {
+    const parts = [
+      customer.address_block ? `Bloco ${customer.address_block}` : "",
+      customer.address_apartment ? `Apto ${customer.address_apartment}` : "",
+    ].filter(Boolean);
+    return parts.length ? `Apartamento · ${parts.join(" · ")}` : "Apartamento";
+  }
+  if (customer.housing_type === "CASA") return "Casa";
+  return "";
+};
+
+export const customerAddressWithComplement = (customer) => {
+  const complement = formatAddressComplement(customer);
+  return [customer?.address, complement].filter(Boolean).join(" · ");
+};

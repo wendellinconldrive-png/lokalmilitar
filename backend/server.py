@@ -709,6 +709,10 @@ class Customer(BaseModel):
     cep: Optional[str] = None
     address_number: Optional[str] = None
     address: Optional[str] = None
+    # Complemento de moradia (não entra na geocodificação/distância)
+    housing_type: Optional[str] = None  # CASA | APARTAMENTO
+    address_block: Optional[str] = None
+    address_apartment: Optional[str] = None
     distance_km: float = 0
     round_trip_km: float = 0
     signature: Optional[str] = None
@@ -771,7 +775,10 @@ class Order(BaseModel):
     created_by: Optional[str] = None
     vehicle_id: Optional[str] = None
     vehicle_name: Optional[str] = None
-    delivery_type: Optional[str] = None  # ENTREGA | RETIRADA | CORREIO
+    delivery_type: Optional[str] = None  # ENTREGA | RETIRADA | CORREIO | A_PE | UBER
+    uber_plate: Optional[str] = None  # placa do carro do Uber que retirou
+    uber_car_model: Optional[str] = None  # modelo do carro do Uber
+    uber_pickup_at: Optional[str] = None  # horário da retirada pelo Uber (ISO local)
     signature: Optional[str] = None
     signer_name: Optional[str] = None
     whatsapp_shared_at: Optional[str] = None
@@ -1899,6 +1906,22 @@ async def calculate_customer_distance(payload: CustomerDistanceInput, user: dict
         "location_precision_label": destination[4] if len(destination) > 4 else "endereço completo",
     }
 
+def _address_complement(customer):
+    """Complemento de moradia só para exibição na entrega (não geocodifica)."""
+    if not customer:
+        return ""
+    if customer.get("housing_type") == "APARTAMENTO":
+        parts = [
+            f"Bloco {customer['address_block']}" if customer.get("address_block") else "",
+            f"Apto {customer['address_apartment']}" if customer.get("address_apartment") else "",
+        ]
+        parts = [part for part in parts if part]
+        return "Apartamento" + (f" · {' · '.join(parts)}" if parts else "")
+    if customer.get("housing_type") == "CASA":
+        return "Casa"
+    return ""
+
+
 @api.post("/orders/delivery-route")
 async def suggest_delivery_route(payload: DeliveryRouteInput, user: dict = Depends(get_current_user)):
     """Ordem sugerida das entregas do dia: depósito → paradas → depósito.
@@ -1935,8 +1958,10 @@ async def suggest_delivery_route(payload: DeliveryRouteInput, user: dict = Depen
             })
             continue
         key = order.get("customer_id") or f"{address}|{cep}"
+        complement = _address_complement(customer)
         group = groups.setdefault(key, {
             "customer_name": name, "address": address, "cep": cep, "orders": [],
+            "display_address": " · ".join(part for part in (address, complement) if part),
         })
         group["orders"].append({"order_id": order_id, "order_number": order.get("number")})
     stops = list(groups.values())
@@ -2002,7 +2027,7 @@ async def suggest_delivery_route(payload: DeliveryRouteInput, user: dict = Depen
         result_stops.append({
             "position": position,
             "customer_name": stop["customer_name"],
-            "address": stop["address"],
+            "address": stop.get("display_address") or stop["address"],
             "located_address": stop["located_address"],
             "orders": stop["orders"],
             "leg_km": round(legs[position - 1], 2),
@@ -3306,7 +3331,7 @@ async def update_order_number_sequence(
 ORDER_TYPES = ("VENDA", "TROCA", "DEVOLUCAO", "ORCAMENTO")
 ORDER_STATUSES = ("Anotado", "Separado", "Entregue", "Retirado", "Cancelado")
 ORDER_PAYMENTS = ("PIX", "Dinheiro", "Cartão", "Prazo")
-ORDER_DELIVERY_TYPES = ("ENTREGA", "RETIRADA", "CORREIO")
+ORDER_DELIVERY_TYPES = ("ENTREGA", "RETIRADA", "CORREIO", "A_PE", "UBER")
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
 
 def _normalize_idempotency_key(value):
@@ -3337,6 +3362,25 @@ async def _find_idempotent_order(user_id, key):
     )
     return order
 
+def _normalize_uber_details(order: dict):
+    """Normaliza placa/modelo/horário do Uber sem bloquear formatos diferentes."""
+    plate = order.get("uber_plate")
+    if plate is not None:
+        if not isinstance(plate, str) or len(plate) > 20:
+            raise HTTPException(422, "Informe uma placa válida do Uber")
+        order["uber_plate"] = plate.strip().upper() or None
+    model = order.get("uber_car_model")
+    if model is not None:
+        if not isinstance(model, str) or len(model) > 80:
+            raise HTTPException(422, "Informe um modelo de carro válido")
+        order["uber_car_model"] = model.strip() or None
+    pickup = order.get("uber_pickup_at")
+    if pickup:
+        if not isinstance(pickup, str) or not _valid_order_date(pickup):
+            raise HTTPException(422, "Horário de retirada do Uber inválido")
+    elif pickup == "":
+        order["uber_pickup_at"] = None
+
 def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = None):
     """Business validation for order create/update.
 
@@ -3363,6 +3407,11 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
     if field_touched("delivery_type") and delivery_type is not None \
             and delivery_type not in ORDER_DELIVERY_TYPES:
         raise HTTPException(422, f"Tipo de entrega inválido: {delivery_type}")
+    if any(field_touched(f) for f in ("uber_plate", "uber_car_model", "uber_pickup_at")):
+        _normalize_uber_details(order)
+        for f in ("uber_plate", "uber_car_model", "uber_pickup_at"):
+            if f in payload:
+                payload[f] = order.get(f)
     for date_field, label in (("expected_date", "Data prevista"),
                               ("payment_due_date", "Vencimento do pagamento")):
         if field_touched(date_field) and not _valid_order_date(order.get(date_field)):
@@ -4217,18 +4266,28 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
     if _order_is_fulfilled(order):
         raise HTTPException(400, "O pedido já foi entregue ou retirado")
     delivery_type = payload.get("delivery_type")
-    if delivery_type not in ("ENTREGA", "RETIRADA", "CORREIO"):
+    if delivery_type not in ORDER_DELIVERY_TYPES:
         raise HTTPException(400, "Selecione entrega ou retirada")
     update = {
         "status": "Retirado" if delivery_type == "RETIRADA" else "Entregue",
         "delivery_type": delivery_type,
     }
+    if delivery_type == "UBER":
+        uber = {f: payload.get(f) for f in ("uber_plate", "uber_car_model", "uber_pickup_at")}
+        _normalize_uber_details(uber)
+        update.update(uber)
+    else:
+        update.update({"uber_plate": None, "uber_car_model": None, "uber_pickup_at": None})
     signer_name = payload.get("signer_name")
     if signer_name is not None:
         if not isinstance(signer_name, str) or len(signer_name) > 200:
             raise HTTPException(400, "Informe um nome válido para quem está assinando")
         update["signer_name"] = signer_name.strip() or None
-    vehicle_id = payload.get("vehicle_id")
+    # A pé/Uber/correio/retirada não usam veículo da loja: ignora veículo
+    # enviado e limpa qualquer vínculo anterior, sem viagem/combustível.
+    vehicle_id = payload.get("vehicle_id") if delivery_type == "ENTREGA" else None
+    if delivery_type != "ENTREGA":
+        update.update({"vehicle_id": None, "vehicle_name": None})
     if vehicle_id:
         vehicle = await db.vehicles.find_one({"id": vehicle_id, "active": {"$ne": False}}, {"_id": 0})
         if not vehicle:

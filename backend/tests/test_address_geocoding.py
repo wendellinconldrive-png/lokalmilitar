@@ -405,3 +405,11 @@ def test_distance_depot_error_is_not_masked_as_customer_address(monkeypatch):
             user={"id": "u1"},
         ))
     assert "Configurações" in error.value.detail
+
+
+def test_address_complement_display_only():
+    from server import _address_complement
+    assert _address_complement({"housing_type": "APARTAMENTO", "address_block": "B", "address_apartment": "302"}) == "Apartamento · Bloco B · Apto 302"
+    assert _address_complement({"housing_type": "CASA"}) == "Casa"
+    assert _address_complement({}) == ""
+    assert _address_complement(None) == ""

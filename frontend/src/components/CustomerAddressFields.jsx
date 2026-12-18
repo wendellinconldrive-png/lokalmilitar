@@ -10,7 +10,7 @@ import {
 } from "@/lib/customerFields";
 import { toast } from "sonner";
 
-export default function CustomerAddressFields({ editing, setEditing }) {
+export default function CustomerAddressFields({ editing, setEditing, showHousing = false }) {
   const cep = digitsOnly(editing.cep);
   // Ao editar um cadastro existente, o CEP já é o consultado: não busca de
   // novo ao abrir, mas qualquer mudança de CEP/endereço recalcula.
@@ -173,6 +173,46 @@ export default function CustomerAddressFields({ editing, setEditing }) {
           data-testid="field-address"
         />
       </div>
+      {showHousing && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="text-[11px] font-mono text-neutral-500">
+            <div>Tipo de moradia</div>
+            <select
+              className="crud-input mt-1"
+              aria-label="Tipo de moradia"
+              value={editing.housing_type || ""}
+              onChange={(event) => setEditing((current) => ({
+                ...current,
+                housing_type: event.target.value || null,
+                ...(event.target.value === "APARTAMENTO" ? {} : { address_block: "", address_apartment: "" }),
+              }))}
+              data-testid="field-housing_type"
+            >
+              <option value="">Não informado</option>
+              <option value="CASA">Casa</option>
+              <option value="APARTAMENTO">Apartamento</option>
+            </select>
+          </div>
+          {editing.housing_type === "APARTAMENTO" && (
+            <>
+              <div className="text-[11px] font-mono text-neutral-500">
+                <div>Bloco</div>
+                <input className="crud-input mt-1" aria-label="Bloco" placeholder="Ex.: B"
+                  value={editing.address_block ?? ""}
+                  onChange={(event) => setEditing((current) => ({ ...current, address_block: event.target.value }))}
+                  data-testid="field-address_block" />
+              </div>
+              <div className="text-[11px] font-mono text-neutral-500">
+                <div>Apartamento</div>
+                <input className="crud-input mt-1" aria-label="Apartamento" placeholder="Ex.: 302"
+                  value={editing.address_apartment ?? ""}
+                  onChange={(event) => setEditing((current) => ({ ...current, address_apartment: event.target.value }))}
+                  data-testid="field-address_apartment" />
+              </div>
+            </>
+          )}
+        </div>
+      )}
       <p className="text-[11px] text-neutral-500">
         O endereço é buscado automaticamente ao completar o CEP. A distância sai do
         depósito (endereço da Empresa nas Configurações) pela rota de carro, ida e volta.
