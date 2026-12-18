@@ -191,6 +191,13 @@ export default function Orders({ mode }) {
     }, 500);
     return () => window.clearTimeout(timer);
   }, [open, editing, draftKey]);
+  const discardOrderDraft = () => {
+    if (!window.confirm("Descartar o rascunho deste pedido? Os dados preenchidos serão apagados.")) return;
+    try { window.localStorage.removeItem(draftKey); } catch { /* ignore */ }
+    allowFormClose.current = true;
+    setOpen(false);
+    toast.success("Rascunho do pedido descartado");
+  };
   const handleSheetOpenChange = (nextOpen) => {
     if (!nextOpen && formIsDirty && !allowFormClose.current) {
       const message = editing?.id
@@ -1977,6 +1984,11 @@ export default function Orders({ mode }) {
                   <div className="font-head text-lg">Total: {formatBRL(orderTotals(editing.items, editing.discount).total)}</div>
                 </div>
                 <div className="flex gap-2">
+                  {!editing.id && formIsDirty && (
+                    <button type="button" className="lm-btn lm-btn-outline text-red-700" onClick={discardOrderDraft} data-testid="discard-order-draft">
+                      Descartar rascunho
+                    </button>
+                  )}
                   {editing.id && (
                     <button className="lm-btn lm-btn-dark" onClick={()=>doPrint(editing,"a4")} data-testid="sheet-print"><Printer size={13}/>Imprimir / PDF</button>
                   )}
