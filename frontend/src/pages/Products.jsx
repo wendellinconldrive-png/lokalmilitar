@@ -17,13 +17,18 @@ import {
 } from "@/lib/productStockShare";
 import { LOGO_DATA_URL } from "@/lib/logoData";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { buildProductPayload, validateProductGrade } from "@/lib/productForm";
+import { buildProductPayload, formatMeasurements, validateMeasurements, validateProductGrade } from "@/lib/productForm";
+import {
+  measurementsShareFileName,
+  measurementsShareList,
+  measurementsShareMessage,
+} from "@/lib/productMeasurementsShare";
 
-const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], stock_min: 0, linked_ids: [], photo_url: "" };
+const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], measurements: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
 const productForEditing = (product) => {
   const copy = JSON.parse(JSON.stringify(product));
-  return { ...copy, stock_min: copy.sizes?.[0]?.stock_min ?? 0 };
+  return { ...copy, measurements: copy.measurements || [], stock_min: copy.sizes?.[0]?.stock_min ?? 0 };
 };
 
 const Field = ({ label, children, wide }) => (
@@ -37,6 +42,16 @@ const SizeChips = ({ sizes }) => (
       return <span key={s.size} className={`chip ${low ? "chip-low" : ""}`}>{s.size}: {s.stock}</span>;
     })}
   </div>
+);
+
+// Fita métrica (a biblioteca de ícones não tem uma): botão de compartilhar
+// as medidas do produto, ao lado do compartilhar grade/estoque.
+const TapeMeasureIcon = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.5" y="7" width="19" height="10" rx="5" />
+    <path d="M7 7v3M11 7v4M15 7v3M19 7v4" />
+    <circle cx="7.5" cy="13.5" r="1.6" />
+  </svg>
 );
 
 function ProductThumbnail({ product }) {
@@ -231,6 +246,56 @@ function ProductStockShareCard({ product, includePhoto, generatedAt, captureRef 
   );
 }
 
+// Mesma identidade do card da grade, com a lista de medidas no lugar das
+// quantidades: faixa preta com logo, "Medidas do produto" acima do nome,
+// somente o nome do produto e nada de preço/custo.
+function ProductMeasurementsShareCard({ product, includePhoto, captureRef }) {
+  const measurements = measurementsShareList(product);
+  return (
+    <div
+      ref={captureRef}
+      style={{
+        width: 720, boxSizing: "border-box", background: "#FBF9F4", color: "#1c1c1c",
+        fontFamily: "Arial, Helvetica, sans-serif", padding: "0 0 40px",
+      }}
+    >
+      <div style={{ background: "#111111", padding: "24px 48px" }}>
+        <img src={LOGO_DATA_URL} alt="Lokal Militar" style={{ width: "80%", display: "block", margin: "0 auto" }} />
+      </div>
+      <div style={{ padding: "32px 48px 0" }}>
+        <div style={{ fontSize: 19, color: "#555555", marginBottom: 6 }}>Medidas do produto</div>
+        <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1.15 }}>{product.name}</div>
+        {includePhoto && product.photo_url && (
+          <img
+            src={product.photo_url}
+            alt=""
+            crossOrigin="anonymous"
+            style={{ width: "100%", height: 380, objectFit: "cover", borderRadius: 16, marginTop: 28, display: "block" }}
+          />
+        )}
+        <div style={{ marginTop: 34, border: "2px solid #4B5320", borderRadius: 16, overflow: "hidden", background: "#ffffff" }}>
+          {measurements.map((entry, index) => (
+            <div
+              key={entry.name}
+              style={{
+                display: "flex", justifyContent: "space-between", alignItems: "center",
+                padding: "20px 28px",
+                borderTop: index === 0 ? "none" : "1px solid #e3ddcf",
+                background: index % 2 ? "#f7f3e8" : "#ffffff",
+              }}
+            >
+              <span style={{ fontSize: 28, fontWeight: 600 }}>{entry.name}</span>
+              <span style={{ fontSize: 32, fontWeight: 800, color: "#4B5320" }}>
+                {entry.value}<span style={{ fontSize: 20, fontWeight: 600, color: "#555555" }}> {entry.unit}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Products() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -286,7 +351,7 @@ export default function Products() {
 
   const save = () => withSubmitLock("save", async () => {
     if (!editing.name || !editing.sku) return toast.error("Nome e SKU obrigatórios");
-    const gradeError = validateProductGrade(editing);
+    const gradeError = validateProductGrade(editing) || validateMeasurements(editing);
     if (gradeError) return toast.error(gradeError);
     const product = buildProductPayload(editing);
     try {
@@ -336,12 +401,16 @@ export default function Products() {
   };
   // Mesma lógica do compartilhamento de pedido: folha nativa com o arquivo;
   // sem suporte (ou perda do gesto do usuário), baixa o JPEG e abre o WhatsApp.
-  const shareProductStock = async (product) => {
+  const shareProductImage = async (product, kind) => {
     if (sharingProductId) return;
-    setSharingProductId(product.id);
+    if (kind === "measurements" && measurementsShareList(product).length === 0) {
+      toast.info("Este produto ainda não tem medidas cadastradas. Edite o produto e adicione as medidas com o botão + Medida.");
+      return;
+    }
+    setSharingProductId(`${product.id}:${kind}`);
     try {
       const includePhoto = await canUsePhotoInJpeg(product.photo_url);
-      const target = { product, includePhoto, generatedAt: new Date() };
+      const target = { product, includePhoto, generatedAt: new Date(), kind };
       setShareTarget(target);
       await new Promise((resolve) => window.requestAnimationFrame(
         () => window.requestAnimationFrame(resolve),
@@ -358,8 +427,12 @@ export default function Products() {
         ));
         blob = await captureStockJpeg();
       }
-      const message = stockShareMessage(product);
-      const file = new File([blob], stockShareFileName(product), { type: "image/jpeg" });
+      const message = kind === "measurements" ? measurementsShareMessage(product) : stockShareMessage(product);
+      const file = new File(
+        [blob],
+        kind === "measurements" ? measurementsShareFileName(product) : stockShareFileName(product),
+        { type: "image/jpeg" },
+      );
       const fallback = () => {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -368,9 +441,10 @@ export default function Products() {
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         const opened = window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+        const what = kind === "measurements" ? "as medidas" : "a grade";
         toast.info(opened
-          ? "O JPEG foi salvo. Anexe-o no WhatsApp para enviar a grade."
-          : "O JPEG foi salvo. Abra o WhatsApp e anexe a imagem da grade.");
+          ? `O JPEG foi salvo. Anexe-o no WhatsApp para enviar ${what}.`
+          : `O JPEG foi salvo. Abra o WhatsApp e anexe a imagem de ${what}.`);
       };
       if (!navigator.share || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
         fallback();
@@ -384,13 +458,17 @@ export default function Products() {
         else throw error;
       }
     } catch (error) {
-      console.error("Erro ao compartilhar grade do produto", error);
-      toast.error("Não foi possível gerar a imagem da grade. Tente novamente.");
+      console.error("Erro ao compartilhar imagem do produto", error);
+      toast.error(kind === "measurements"
+        ? "Não foi possível gerar a imagem das medidas. Tente novamente."
+        : "Não foi possível gerar a imagem da grade. Tente novamente.");
     } finally {
       setShareTarget(null);
       setSharingProductId("");
     }
   };
+  const shareProductStock = (product) => shareProductImage(product, "stock");
+  const shareProductMeasurements = (product) => shareProductImage(product, "measurements");
   const setSize = (i, patch) => setEditing((e) => { const sz = [...e.sizes]; sz[i] = { ...sz[i], ...patch }; return { ...e, sizes: sz }; });
   const addSize = (size = "") => setEditing((e) => (e.sizes.some((s) => s.size === size && size) ? e : { ...e, sizes: [...e.sizes, { size, stock: 0, stock_min: Number(e.stock_min || 0) }] }));
   const toggleMountableFilter = () => {
@@ -513,6 +591,7 @@ export default function Products() {
                   {p.shelf ? ` · Prat. ${p.shelf}` : ""}
                 </p>
                 <div className="mt-2"><SizeChips sizes={p.sizes} /></div>
+                {formatMeasurements(p) && <p className="mt-1 text-[11px] text-neutral-600" data-testid={`product-measurements-${p.sku}`}>Medidas: {formatMeasurements(p)}</p>}
                 {(p.linked_ids || []).length > 0 && <div className="text-[11px] text-[#4B5320] font-semibold mt-1">↳ Monta com: {p.linked_ids.map((id) => byId[id]?.name).filter(Boolean).join(" + ")}</div>}
                 {showMountable && <div className="text-[11px] text-[#4B5320] font-semibold mt-1" data-testid={`mount-availability-${p.sku}`}>
                   Disponível para montar: {getMountableSizes(p, byId).map(({ size, quantity }) => `${size} (até ${quantity})`).join(", ")}
@@ -531,7 +610,8 @@ export default function Products() {
                       <button className="lm-card-act" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={17} /></button>
                     </>}
                     <button className="lm-card-act" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={17} /></button>
-                    <button className="lm-card-act" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === p.id ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === p.id ? <Loader2 size={17} className="animate-spin" /> : <Share2 size={17} />}</button>
+                    <button className="lm-card-act" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === `${p.id}:stock` ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === `${p.id}:stock` ? <Loader2 size={17} className="animate-spin" /> : <Share2 size={17} />}</button>
+                    <button className="lm-card-act" aria-label={`Compartilhar medidas de ${p.name}`} title={sharingProductId === `${p.id}:measurements` ? "Gerando imagem..." : "Compartilhar medidas"} onClick={() => shareProductMeasurements(p)} disabled={Boolean(sharingProductId)} data-testid={`share-measurements-${p.sku}`}>{sharingProductId === `${p.id}:measurements` ? <Loader2 size={17} className="animate-spin" /> : <TapeMeasureIcon size={17} />}</button>
                     <button className="lm-card-act danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={17} /></button>
                   </div>
                 </div>
@@ -565,6 +645,7 @@ export default function Products() {
                       Disponível para montar: {getMountableSizes(p, byId).map(({ size, quantity }) => `${size} (até ${quantity})`).join(", ")}
                     </div>}
                     {parents.length > 0 && <div className="text-[11px] text-[#9c7209] font-semibold mt-0.5">↳ Vinculado a: {parents.map((x) => x.name).join(", ")}</div>}
+                    {formatMeasurements(p) && <div className="text-[11px] text-neutral-600 mt-0.5" data-testid={`product-measurements-${p.sku}`}>Medidas: {formatMeasurements(p)}</div>}
                   </td>
                   <td>{catName(p.category_id)}</td>
                   <td><SizeChips sizes={p.sizes} /></td>
@@ -579,7 +660,8 @@ export default function Products() {
                       <button className="lm-icon-btn" title="Montar" aria-label={`Montar ${p.name}`} onClick={() => setMontar(p)} data-testid={`montar-${p.sku}`}><PackagePlus size={16} /></button>
                     </>}
                     <button className="lm-icon-btn" aria-label={`Editar ${p.name}`} title="Editar" onClick={() => openEdit(p.id)} data-testid={`edit-${p.sku}`}><Pencil size={16} /></button>
-                    <button className="lm-icon-btn" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === p.id ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === p.id ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />}</button>
+                    <button className="lm-icon-btn" aria-label={`Compartilhar grade/estoque de ${p.name}`} title={sharingProductId === `${p.id}:stock` ? "Gerando imagem..." : "Compartilhar grade/estoque"} onClick={() => shareProductStock(p)} disabled={Boolean(sharingProductId)} data-testid={`share-stock-${p.sku}`}>{sharingProductId === `${p.id}:stock` ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />}</button>
+                    <button className="lm-icon-btn" aria-label={`Compartilhar medidas de ${p.name}`} title={sharingProductId === `${p.id}:measurements` ? "Gerando imagem..." : "Compartilhar medidas"} onClick={() => shareProductMeasurements(p)} disabled={Boolean(sharingProductId)} data-testid={`share-measurements-${p.sku}`}>{sharingProductId === `${p.id}:measurements` ? <Loader2 size={16} className="animate-spin" /> : <TapeMeasureIcon size={16} />}</button>
                     <button className="lm-icon-btn danger" aria-label={`Excluir ${p.name}`} title="Excluir" onClick={() => remove(p.id)} data-testid={`delete-${p.sku}`}><Trash2 size={16} /></button>
                   </td>
                 </tr>
@@ -602,12 +684,20 @@ export default function Products() {
             pointerEvents: "none", zIndex: -1, background: "#FBF9F4",
           }}
         >
-          <ProductStockShareCard
-            product={shareTarget.product}
-            includePhoto={shareTarget.includePhoto}
-            generatedAt={shareTarget.generatedAt}
-            captureRef={shareTargetRef}
-          />
+          {shareTarget.kind === "measurements" ? (
+            <ProductMeasurementsShareCard
+              product={shareTarget.product}
+              includePhoto={shareTarget.includePhoto}
+              captureRef={shareTargetRef}
+            />
+          ) : (
+            <ProductStockShareCard
+              product={shareTarget.product}
+              includePhoto={shareTarget.includePhoto}
+              generatedAt={shareTarget.generatedAt}
+              captureRef={shareTargetRef}
+            />
+          )}
         </div>
       )}
 
@@ -687,6 +777,27 @@ export default function Products() {
                       data-testid={`p-stock-${i}`}
                     />
                     <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, sizes: editing.sizes.filter((_, x) => x !== i) })}>remover</button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="lm-card p-3" data-testid="product-measurements-form">
+                <div className="flex items-center justify-between">
+                  <div className="font-head text-sm">Medidas</div>
+                  <button type="button" className="lm-btn lm-btn-outline !py-1 !px-2 !text-xs" onClick={() => setEditing({ ...editing, measurements: [...(editing.measurements || []), { name: "", value: "", unit: "cm" }] })} data-testid="p-add-measurement">+ Medida</button>
+                </div>
+                <p className="text-xs text-neutral-500 mt-1">Você define os nomes: cintura, quadril, gancho e por aí vai. Valor livre, ex.: 82 ou 80-84.</p>
+                {(editing.measurements || []).length > 0 && (
+                  <div className="grid grid-cols-[1fr_1fr_64px_auto] gap-2 mt-2 font-head text-[11px] text-neutral-600">
+                    <span>Nome da medida</span><span>Medida</span><span>Unidade</span><span></span>
+                  </div>
+                )}
+                {(editing.measurements || []).map((entry, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_1fr_64px_auto] gap-2 mt-1 items-center">
+                    <input className="lm-input" placeholder="Ex.: Cintura" value={entry.name} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, name: e.target.value } : item) })} data-testid={`p-measurement-name-${i}`} aria-label={`Nome da medida ${i + 1}`} />
+                    <input className="lm-input" placeholder="Ex.: 82" inputMode="decimal" value={entry.value} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, value: e.target.value } : item) })} data-testid={`p-measurement-value-${i}`} aria-label={`Valor da medida ${i + 1}`} />
+                    <input className="lm-input" placeholder="cm" value={entry.unit || "cm"} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, unit: e.target.value } : item) })} data-testid={`p-measurement-unit-${i}`} aria-label={`Unidade da medida ${i + 1}`} />
+                    <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, measurements: editing.measurements.filter((_, x) => x !== i) })} aria-label={`Remover medida ${i + 1}`}>remover</button>
                   </div>
                 ))}
               </div>

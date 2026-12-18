@@ -80,8 +80,8 @@ export function gradeQuantitiesFromItems(items = [], productId) {
 // produto no pedido. Tamanhos com 0/vazio não geram linha (e removem a linha
 // existente daquele tamanho); linhas de outros produtos ficam intactas.
 // Preço/comissão de tamanho já lançado são preservados; tamanho novo usa o
-// preço/comissão do cadastro do produto.
-export function applySizeGrade(items = [], product, quantities = {}) {
+// preço informado (específico do cliente) ou o padrão do produto.
+export function applySizeGrade(items = [], product, quantities = {}, unitPrice = null) {
   if (!product?.id) return items;
   const existingBySize = new Map();
   const others = [];
@@ -105,7 +105,7 @@ export function applySizeGrade(items = [], product, quantities = {}) {
         sku: product.sku || "",
         size: sizeInfo.size,
         qty,
-        unit_price: product.price || 0,
+        unit_price: unitPrice === null || unitPrice === undefined ? product.price || 0 : unitPrice,
         commission_value: product.commission ?? 1,
       });
   }

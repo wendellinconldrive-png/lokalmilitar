@@ -59,6 +59,15 @@ from push_notifications import (
     preference_allows,
     stock_entry_notification,
 )
+from catalog_extras import (
+    normalize_customer_product_prices,
+    normalize_measurements,
+)
+from custom_notices import (
+    custom_notice_notification,
+    due_occurrence,
+    normalize_custom_notice,
+)
 from google_calendar import (
     build_calendar_events,
     build_due_notifications,
@@ -349,6 +358,14 @@ async def get_current_user(
         or (
             request.method in ("POST", "DELETE")
             and request.url.path == "/api/notifications/push/subscribe"
+        )
+        or (
+            request.method == "PUT"
+            and request.url.path == "/api/notifications/push/preferences"
+        )
+        or (
+            request.method in ("POST", "PUT", "DELETE")
+            and request.url.path.startswith("/api/notifications/custom")
         )
     )
     if (
@@ -680,6 +697,17 @@ class ProductSize(BaseModel):
     stock: float = 0
     stock_min: float = 0
 
+class ProductMeasurement(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = ""
+    value: str = ""
+    unit: str = "cm"
+
+class CustomerProductPrice(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    product_id: str = ""
+    price: float = Field(default=0, ge=0, allow_inf_nan=False)
+
 class Product(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=new_id)
@@ -695,6 +723,7 @@ class Product(BaseModel):
     shelf: Optional[str] = None
     photo_url: Optional[str] = None
     sizes: List[ProductSize] = []
+    measurements: List[ProductMeasurement] = []  # medidas livres: cintura, quadril, gancho...
     linked_ids: List[str] = []  # componentes usados para montagem e desmontagem reversa
     created_at: str = Field(default_factory=now_iso)
 
@@ -717,6 +746,7 @@ class Customer(BaseModel):
     round_trip_km: float = 0
     signature: Optional[str] = None
     sizes_fit: Optional[str] = None
+    product_prices: List[CustomerProductPrice] = []  # preço específico por produto p/ este cliente
     total_spent: float = 0
     created_at: str = Field(default_factory=now_iso)
 
@@ -951,6 +981,16 @@ class PushSubscriptionInput(BaseModel):
     endpoint: str = Field(min_length=1, max_length=2048)
     keys: PushSubscriptionKeys
 
+class CustomNoticeInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    title: str = ""
+    message: str = ""
+    time: str = ""
+    repeat: bool = False
+    weekdays: List[int] = Field(default_factory=list)
+    date: Optional[str] = None
+    enabled: bool = True
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = "singleton"
@@ -982,6 +1022,22 @@ class Vendor(BaseModel):
     round_trip_km: float = 0
     signature: Optional[str] = None
     created_at: str = Field(default_factory=now_iso)
+
+async def _validate_catalog_extras(coll_name: str, document: dict) -> None:
+    """Medidas do produto e preços por cliente, validados no servidor."""
+    try:
+        if coll_name == "products" and "measurements" in document:
+            document["measurements"] = normalize_measurements(document.get("measurements"))
+        if coll_name == "customers" and "product_prices" in document:
+            product_ids = {
+                product["id"]
+                async for product in db.products.find({}, {"_id": 0, "id": 1})
+            }
+            document["product_prices"] = normalize_customer_product_prices(
+                document.get("product_prices"), product_ids
+            )
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 
 # ---------- Simple generic CRUD factory ----------
 def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
@@ -1025,6 +1081,7 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
             doc = await _prepare_trip(doc)
         if coll_name == "expenses" and doc.get("type") == "MANUTENCAO":
             doc = await _prepare_maintenance(doc)
+        await _validate_catalog_extras(coll_name, doc)
         await db[coll_name].insert_one(doc)
         if coll_name == "expenses" and doc.get("type") == "VIAGEM":
             await _change_vehicle_km(doc.get("vehicle_id"), float(doc.get("km") or 0), required=bool(doc.get("vehicle_id")))
@@ -1094,6 +1151,7 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
             for key, value in payload.items()
             if key in set(Model.model_fields) - {"id", "created_at"}
         }
+        await _validate_catalog_extras(coll_name, payload)
         res = await db[coll_name].update_one({"id": item_id}, {"$set": payload})
         if res.matched_count == 0:
             raise HTTPException(404, "Not found")
@@ -1117,6 +1175,12 @@ def make_crud(coll_name: str, Model, route_name: Optional[str] = None):
             raise HTTPException(400, "Desvincule o vendedor da conta de acesso antes de excluí-lo")
         res = await db[coll_name].delete_one({"id": item_id})
         if res.deleted_count:
+            if coll_name == "products":
+                # Preço específico apontando para produto excluído sai das listas.
+                await db.customers.update_many(
+                    {"product_prices.product_id": item_id},
+                    {"$pull": {"product_prices": {"product_id": item_id}}},
+                )
             await audit_log("record.delete", user, request, {"collection": coll_name, "item_id": item_id})
         if old and old.get("type") == "VIAGEM":
             await _change_vehicle_km(old.get("vehicle_id"), -float(old.get("km") or 0))
@@ -1499,6 +1563,7 @@ async def delete_user(uid: str, request: Request, user: dict = Depends(require_a
     result = await db.users.delete_one({"id": uid})
     if result.deleted_count:
         await db.push_subscriptions.delete_many({"user_id": uid})
+        await db.custom_notices.delete_many({"owner_id": uid})
         await audit_log("auth.user_delete", user, request, {"target_user_id": uid})
     return {"deleted": result.deleted_count}
 
@@ -4927,6 +4992,93 @@ async def unsubscribe_push_notifications(
     await db.push_subscriptions.delete_one({"_id": subscription_id, "user_id": user["id"]})
     return {"subscribed": False}
 
+def _custom_notice_out(document):
+    return {
+        key: document.get(key)
+        for key in (
+            "id", "title", "message", "time", "repeat", "weekdays", "date",
+            "enabled", "last_run_at", "created_at", "updated_at",
+        )
+    }
+
+
+@api.get("/notifications/custom")
+async def list_custom_notices(user: dict = Depends(get_current_user)):
+    """Avisos personalizados do próprio usuário (só ele recebe)."""
+    documents = await db.custom_notices.find(
+        {"owner_id": user["id"]}, {"_id": 0}
+    ).sort([("time", 1), ("created_at", 1)]).to_list(200)
+    return [_custom_notice_out(document) for document in documents]
+
+
+@api.post("/notifications/custom")
+async def create_custom_notice(
+    payload: CustomNoticeInput, user: dict = Depends(get_current_user)
+):
+    try:
+        normalized = normalize_custom_notice(payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    if await db.custom_notices.count_documents({"owner_id": user["id"]}) >= 50:
+        raise HTTPException(400, "Limite de 50 avisos personalizados por usuário")
+    document = {
+        "id": new_id(),
+        "owner_id": user["id"],
+        **normalized,
+        "last_run_key": None,
+        "last_run_at": None,
+        "schedule_updated_at": now_iso(),
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+    }
+    await db.custom_notices.insert_one(document)
+    return _custom_notice_out(document)
+
+
+@api.put("/notifications/custom/{notice_id}")
+async def update_custom_notice(
+    notice_id: str,
+    payload: CustomNoticeInput,
+    user: dict = Depends(get_current_user),
+):
+    existing = await db.custom_notices.find_one(
+        {"id": notice_id, "owner_id": user["id"]}, {"_id": 0}
+    )
+    if not existing:
+        raise HTTPException(404, "Aviso não encontrado")
+    try:
+        normalized = normalize_custom_notice(payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    schedule_changed = any(
+        existing.get(field) != normalized[field]
+        for field in ("time", "repeat", "weekdays", "date")
+    )
+    updates = {**normalized, "updated_at": now_iso()}
+    if schedule_changed:
+        # Reagendar para um horário que já passou hoje não dispara na
+        # hora da edição; vale da próxima ocorrência.
+        updates["schedule_updated_at"] = now_iso()
+    await db.custom_notices.update_one(
+        {"id": notice_id, "owner_id": user["id"]}, {"$set": updates}
+    )
+    document = await db.custom_notices.find_one(
+        {"id": notice_id, "owner_id": user["id"]}, {"_id": 0}
+    )
+    return _custom_notice_out(document)
+
+
+@api.delete("/notifications/custom/{notice_id}")
+async def delete_custom_notice(
+    notice_id: str, user: dict = Depends(get_current_user)
+):
+    result = await db.custom_notices.delete_one(
+        {"id": notice_id, "owner_id": user["id"]}
+    )
+    if not result.deleted_count:
+        raise HTTPException(404, "Aviso não encontrado")
+    return {"deleted": True}
+
 @api.get("/dashboard/events")
 async def list_dashboard_events(user: dict = Depends(get_current_user)):
     return await db.dashboard_events.find({}, {"_id": 0}).sort(
@@ -5870,6 +6022,56 @@ async def _send_push_notifications(
     return sent
 
 
+async def _send_due_custom_notices(now=None):
+    """Dispara avisos personalizados vencidos, em qualquer horário.
+
+    Sem trava de horário comercial: vale o horário que o usuário marcou.
+    A ocorrência é reservada atomicamente (last_run_key) antes do envio,
+    então reinício do servidor ou dois ciclos ao mesmo tempo não duplicam.
+    Só o dono do aviso recebe, respeitando a preferência "Avisos
+    personalizados"; com a preferência desligada, a ocorrência não é
+    consumida e ainda sai no mesmo dia se ele religar.
+    """
+    if push_configuration_missing():
+        return 0
+    local_now = now or datetime.now(ZoneInfo("America/Sao_Paulo"))
+    notices = await db.custom_notices.find(
+        {"enabled": True}, {"_id": 0}
+    ).to_list(5000)
+    sent = 0
+    for notice in notices:
+        occurrence_key = due_occurrence(notice, local_now)
+        if not occurrence_key:
+            continue
+        owner_id = notice.get("owner_id")
+        if not preference_allows(
+            await _push_preferences(owner_id), "custom_notice"
+        ):
+            continue
+        claim_updates = {
+            "last_run_key": occurrence_key,
+            "last_run_at": now_iso(),
+            "updated_at": now_iso(),
+        }
+        if not notice.get("repeat"):
+            claim_updates["enabled"] = False
+        claimed = await db.custom_notices.update_one(
+            {
+                "id": notice["id"],
+                "enabled": True,
+                "last_run_key": {"$ne": occurrence_key},
+            },
+            {"$set": claim_updates},
+        )
+        if not claimed.modified_count:
+            continue
+        sent += await _send_push_notifications(
+            [custom_notice_notification(notice, occurrence_key)],
+            only_user_id=owner_id,
+        )
+    return sent
+
+
 async def _send_due_push_notifications():
     if push_configuration_missing():
         return
@@ -5920,6 +6122,10 @@ async def _integration_background_worker():
                             {"_id": "primary"}, {"$set": {"last_error": str(error)}}
                         )
                         raise
+            try:
+                await _send_due_custom_notices()
+            except (RuntimeError, ValueError, PermissionError, OSError, RequestException, PyMongoError):
+                logger.exception("Falha ao disparar avisos personalizados")
             await _send_due_push_notifications()
         except (RuntimeError, ValueError, PermissionError, OSError, RequestException, PyMongoError):
             logger.exception("Falha no ciclo de sincronização ou notificações")
@@ -5968,6 +6174,8 @@ async def startup():
     await db.day_closures.create_index("date", unique=True)
     await db.google_calendar_oauth_states.create_index("expires_at", expireAfterSeconds=0)
     await db.push_subscriptions.create_index("user_id")
+    await db.custom_notices.create_index("id")
+    await db.custom_notices.create_index([("owner_id", 1), ("enabled", 1)])
     await db.push_notification_deliveries.create_index("sent_at", expireAfterSeconds=60 * 60 * 24 * 60)
     # Buscas por id (find_one/update_one/delete_one) e filtros frequentes:
     # sem índice, cada uma varre a coleção inteira conforme ela cresce.

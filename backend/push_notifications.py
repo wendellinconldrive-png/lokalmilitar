@@ -43,6 +43,10 @@ NOTIFICATION_TYPES = {
         "label": "Revisão de veículo",
         "description": "Revisão programada para hoje ou amanhã.",
     },
+    "custom_notice": {
+        "label": "Avisos personalizados",
+        "description": "Avisos que você mesmo agendou em Configurações > Avisos, no horário definido.",
+    },
 }
 
 
