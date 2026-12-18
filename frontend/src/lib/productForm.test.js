@@ -1,4 +1,4 @@
-import { buildProductPayload, expandLegacyMeasurements, formatMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "./productForm";
+import { buildProductPayload, copyMeasurementsFromProduct, expandLegacyMeasurements, formatMeasurements, measurementNames, measurementsSummary, validateMeasurements, validateProductGrade } from "./productForm";
 
 describe("buildProductPayload", () => {
   it("does not resend stock balances when editing a product", () => {
@@ -139,5 +139,94 @@ describe("measurements", () => {
       .toBe("P: Cintura 80 cm · Quadril 96 cm | M: Cintura 84 cm");
     expect(measurementNames(product.measurements)).toEqual(["Cintura", "Quadril"]);
     expect(formatMeasurements({})).toBe("");
+  });
+});
+
+
+describe("copyMeasurementsFromProduct", () => {
+  const source = {
+    sizes: [{ size: "P" }, { size: "M" }, { size: "G" }],
+    measurements: [
+      { size: "P", name: "Cintura", value: "76", unit: "cm" },
+      { size: "M", name: "Cintura", value: "82", unit: "cm" },
+      { size: "M", name: "Quadril", value: "98", unit: "cm" },
+      { size: "G", name: "Cintura", value: "88", unit: "cm" },
+    ],
+  };
+
+  it("copies names, values and units by matching size, ignoring case", () => {
+    const result = copyMeasurementsFromProduct(
+      { sizes: [{ size: "p" }, { size: "M" }], measurements: [] },
+      source,
+    );
+    expect(result.copiedSizes).toEqual(["p", "M"]);
+    expect(result.skippedSizes).toEqual([]);
+    expect(result.measurements).toEqual([
+      { size: "p", name: "Cintura", value: "76", unit: "cm" },
+      { size: "M", name: "Cintura", value: "82", unit: "cm" },
+      { size: "M", name: "Quadril", value: "98", unit: "cm" },
+    ]);
+  });
+
+  it("keeps destination sizes without a match and reports them as skipped", () => {
+    const result = copyMeasurementsFromProduct(
+      {
+        sizes: [{ size: "M" }, { size: "GG" }],
+        measurements: [{ size: "GG", name: "Cintura", value: "94", unit: "cm" }],
+      },
+      source,
+    );
+    expect(result.copiedSizes).toEqual(["M"]);
+    expect(result.skippedSizes).toEqual(["GG"]);
+    expect(result.measurements).toContainEqual({ size: "GG", name: "Cintura", value: "94", unit: "cm" });
+  });
+
+  it("replaces existing measurements only in copied sizes", () => {
+    const result = copyMeasurementsFromProduct(
+      {
+        sizes: [{ size: "M" }, { size: "GG" }],
+        measurements: [
+          { size: "M", name: "Cintura", value: "80", unit: "cm" },
+          { size: "GG", name: "Cintura", value: "94", unit: "cm" },
+        ],
+      },
+      source,
+    );
+    expect(result.replacedCount).toBe(1);
+    expect(result.measurements.filter((entry) => entry.size === "M")).toEqual([
+      { size: "M", name: "Cintura", value: "82", unit: "cm" },
+      { size: "M", name: "Quadril", value: "98", unit: "cm" },
+    ]);
+    expect(result.measurements).toContainEqual({ size: "GG", name: "Cintura", value: "94", unit: "cm" });
+  });
+
+  it("brings the source sizes when the destination has no grade yet", () => {
+    const result = copyMeasurementsFromProduct({ sizes: [], measurements: [] }, source);
+    expect(result.sizesToAdd).toEqual(["P", "M", "G"]);
+    expect(result.measurements).toHaveLength(4);
+    expect(result.skippedSizes).toEqual([]);
+  });
+
+  it("expands legacy source measurements without size to every matching size", () => {
+    const result = copyMeasurementsFromProduct(
+      { sizes: [{ size: "P" }, { size: "M" }], measurements: [] },
+      { sizes: [{ size: "P" }, { size: "M" }], measurements: [{ name: "Gancho", value: "28", unit: "cm" }] },
+    );
+    expect(result.measurements).toEqual([
+      { size: "P", name: "Gancho", value: "28", unit: "cm" },
+      { size: "M", name: "Gancho", value: "28", unit: "cm" },
+    ]);
+  });
+
+  it("summarizes a source product by size for the preview", () => {
+    expect(measurementsSummary(source)).toEqual({
+      total: 4,
+      groups: [
+        { size: "P", count: 1, names: ["Cintura"] },
+        { size: "M", count: 2, names: ["Cintura", "Quadril"] },
+        { size: "G", count: 1, names: ["Cintura"] },
+      ],
+    });
+    expect(measurementsSummary({ sizes: [], measurements: [] }).total).toBe(0);
   });
 });

@@ -144,3 +144,71 @@ export function validateProductGrade(editing) {
   }
   return null;
 }
+
+// Resumo das medidas de um produto (para escolher a origem da cópia):
+// tamanhos com medidas e quantas em cada um. Medidas antigas sem
+// tamanho contam como base de todos os tamanhos da grade.
+export function measurementsSummary(product) {
+  const entries = expandLegacyMeasurements(product?.measurements, product?.sizes)
+    .filter((entry) => entry.name && entry.value);
+  const groups = [];
+  entries.forEach((entry) => {
+    let group = groups.find((item) => item.size === entry.size);
+    if (!group) {
+      group = { size: entry.size, count: 0, names: [] };
+      groups.push(group);
+    }
+    group.count += 1;
+    group.names.push(entry.name);
+  });
+  return { total: entries.length, groups };
+}
+
+// Copia as medidas de outro produto para o formulário em edição, por
+// tamanho correspondente da grade (sem diferenciar maiúsculas).
+// - Tamanho do destino com correspondente na origem: as medidas dele
+//   são substituídas pelas da origem (nomes/valores/unidades).
+// - Tamanho do destino sem correspondente: fica como está e volta em
+//   skippedSizes para o aviso.
+// - Destino ainda sem grade: as medidas vêm com os tamanhos da origem
+//   e sizesToAdd traz esses tamanhos para criar na grade (estoque 0).
+// Nada é salvo aqui: só monta o novo estado do formulário.
+export function copyMeasurementsFromProduct(editing, source) {
+  const sourceEntries = expandLegacyMeasurements(source?.measurements, source?.sizes)
+    .filter((entry) => entry.name && entry.value);
+  const destGrade = gradeLabels(editing?.sizes);
+  const canonicalDest = (label) => destGrade.find(
+    (size) => size.toLocaleLowerCase() === String(label || "").trim().toLocaleLowerCase(),
+  );
+  const current = editing?.measurements || [];
+
+  if (!destGrade.length) {
+    const sizesToAdd = [...new Set(sourceEntries.map((entry) => entry.size).filter(Boolean))];
+    return {
+      measurements: sourceEntries.map((entry) => ({ ...entry })),
+      sizesToAdd,
+      copiedSizes: sizesToAdd.length ? sizesToAdd : [""],
+      skippedSizes: [],
+      replacedCount: current.filter((entry) => entry.name || entry.value).length,
+    };
+  }
+
+  const copiedSizes = [];
+  const copied = [];
+  destGrade.forEach((size) => {
+    const entries = sourceEntries.filter((entry) => canonicalDest(entry.size) === size);
+    if (!entries.length) return;
+    copiedSizes.push(size);
+    entries.forEach((entry) => copied.push({ ...entry, size }));
+  });
+  const kept = current.filter((entry) => !copiedSizes.some(
+    (size) => size.toLocaleLowerCase() === String(entry.size || "").trim().toLocaleLowerCase(),
+  ));
+  return {
+    measurements: [...kept, ...copied],
+    sizesToAdd: [],
+    copiedSizes,
+    skippedSizes: destGrade.filter((size) => !copiedSizes.includes(size)),
+    replacedCount: current.length - kept.length,
+  };
+}
