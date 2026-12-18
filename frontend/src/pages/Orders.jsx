@@ -16,6 +16,8 @@ import useIsMobile from "@/hooks/useIsMobile";
 import { focusNextField } from "@/lib/keyboardNavigation";
 import { applySizeGrade, gradeQuantitiesFromItems, mergeDuplicateItems, newIdempotencyKey, orderDraftKey, orderTotals, parseOrderDraft } from "@/lib/orderForm";
 import { formatRouteKm, selectDeliveryRouteOrders } from "@/lib/deliveryRoute";
+import { enterLandscapeSignature, exitLandscapeSignature } from "@/lib/signatureOrientation";
+import { customerSpecificPrice, repriceItemsForCustomer, resolveOrderItemPrice } from "@/lib/customerPricing";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
@@ -112,6 +114,8 @@ export default function Orders({ mode }) {
   const [reportOpen, setReportOpen] = useState(false);
   const [reportFilter, setReportFilter] = useState({ from: "", to: "", type: "ALL" });
   const [fulfillment, setFulfillment] = useState(null);
+  const fulfillmentDialogRef = useRef(null);
+  const [signatureLandscape, setSignatureLandscape] = useState(null);
   const [autoPrintPending, setAutoPrintPending] = useState(false);
   const [savingJpeg, setSavingJpeg] = useState(false);
   const [sharingJpeg, setSharingJpeg] = useState(false);
@@ -363,8 +367,15 @@ export default function Orders({ mode }) {
     });
   };
   const closeFulfillment = () => {
-    window.screen?.orientation?.unlock?.();
+    // Sai da paisagem/tela cheia da assinatura e volta ao normal.
+    exitLandscapeSignature();
+    setSignatureLandscape(null);
     setFulfillment(null);
+  };
+  const backToFulfillmentReview = () => {
+    exitLandscapeSignature();
+    setSignatureLandscape(null);
+    setFulfillment((current) => current ? { ...current, step: "review" } : current);
   };
 
   const addItem = useCallback(() => setEditing((current) => current && ({
@@ -449,7 +460,8 @@ export default function Orders({ mode }) {
       toast.error("Na grade, informe quantidades inteiras (0 ou vazio ignora o tamanho)");
       return;
     }
-    const items = applySizeGrade(editing.items, product, gradeDraft.quantities);
+    const customer = customers.find((item) => item.id === editing.customer_id);
+    const items = applySizeGrade(editing.items, product, gradeDraft.quantities, resolveOrderItemPrice(customer, product).price);
     if (items.length === editing.items.length
         && JSON.stringify(items) === JSON.stringify(editing.items)) {
       toast.info("Grade sem alterações");
@@ -824,13 +836,13 @@ export default function Orders({ mode }) {
       completeOrder();
       return;
     }
+    // Tela cheia + trava em paisagem: no Android/Chrome a trava só é
+    // aceita em tela cheia, então a ordem importa. Se o aparelho recusar
+    // (ex.: iPhone), a área larga aparece na própria tela e o cliente
+    // assina do mesmo jeito.
+    const landscape = await enterLandscapeSignature(fulfillmentDialogRef.current);
+    setSignatureLandscape(landscape);
     setFulfillment((current) => current ? { ...current, step: "signature" } : current);
-    try {
-      if (!window.screen?.orientation?.lock) return;
-      await window.screen.orientation.lock("landscape");
-    } catch {
-      // The browser may not support locking orientation; the customer can rotate the device manually.
-    }
   };
   const runPrint = async (pdf) => {
     const printLayout = printRoot?.querySelector(printMode === "a4" ? ".print-a4" : ".print-80");
@@ -1771,7 +1783,15 @@ export default function Orders({ mode }) {
                   value={editing.customer_id || ""}
                   onChange={(customerId) => {
                     const customer = customers.find((item) => item.id === customerId);
-                    setEditing({ ...editing, customer_id: customerId, customer_name: customer?.name || "" });
+                    const previousCustomer = customers.find((item) => item.id === editing.customer_id);
+                    setEditing({
+                      ...editing,
+                      customer_id: customerId,
+                      customer_name: customer?.name || "",
+                      // Itens já lançados ganham o preço deste cliente,
+                      // sem sobrescrever valor editado na mão.
+                      items: repriceItemsForCustomer(editing.items, previousCustomer, customer, prodById),
+                    });
                   }}
                   testid="order-customer-search"
                 />
@@ -1793,7 +1813,8 @@ export default function Orders({ mode }) {
                       value={it.product_id}
                       onChange={(productId) => {
                         const product = prodById[productId];
-                        setItem(i, { product_id: productId, name: product?.name || "", sku: product?.sku || "", size: "", unit_price: product?.price || 0, commission_value: product?.commission ?? 1 });
+                        const customer = customers.find((item) => item.id === editing.customer_id);
+                        setItem(i, { product_id: productId, name: product?.name || "", sku: product?.sku || "", size: "", unit_price: resolveOrderItemPrice(customer, product).price, commission_value: product?.commission ?? 1 });
                       }}
                       placeholder="Buscar produto por nome ou SKU..."
                       className="col-span-4 sm:col-span-5"
@@ -1812,6 +1833,15 @@ export default function Orders({ mode }) {
                       <input className="input" type="number" min="0" step="0.01" inputMode="decimal" value={it.unit_price} onChange={e=>setItem(i,{unit_price:Number(e.target.value)})} aria-label={`Valor unitário do item ${i + 1} em reais`} data-testid={`item-price-${i}`}/>
                     </label>
                     <div className="col-span-2 sm:col-span-2 text-xs text-right" aria-label={`Subtotal do item ${i + 1}`}>Subtotal: {formatBRL(it.qty*it.unit_price)}</div>
+                    {(() => {
+                      const customer = customers.find((item) => item.id === editing.customer_id);
+                      const specific = customerSpecificPrice(customer, it.product_id);
+                      return specific !== null && Number(it.unit_price) === specific ? (
+                        <div className="col-span-4 sm:col-span-15 text-[11px] font-semibold text-[#4B5320]" data-testid={`item-customer-price-hint-${i}`}>
+                          Preço específico deste cliente (padrão do produto: {formatBRL(prodById[it.product_id]?.price || 0)})
+                        </div>
+                      ) : null;
+                    })()}
                     <button type="button" className="col-span-1 sm:col-span-1 text-neutral-700" onClick={()=>duplicateItem(i)} aria-label={`Duplicar item ${i + 1}`} title="Duplicar linha (outro tamanho ou +1 na mesma linha)" data-testid={`duplicate-order-item-${i}`}><Copy size={14}/></button>
                     {it.product_id && (prodById[it.product_id]?.sizes || []).length > 1 && (
                       <button type="button" className="col-span-2 sm:col-span-1 inline-flex items-center gap-1 text-xs font-semibold text-[#4B5320] underline" onClick={()=>toggleGrade(i, it)} aria-expanded={gradeDraft?.lineIndex === i} title="Lançar quantidades por tamanho (grade)" data-testid={`grade-order-item-${i}`}><LayoutGrid size={14}/>Grade</button>
@@ -2041,8 +2071,9 @@ export default function Orders({ mode }) {
 
       <Dialog open={!!fulfillment} onOpenChange={(isOpen) => !isOpen && closeFulfillment()}>
         <DialogContent
+          ref={fulfillmentDialogRef}
           className={fulfillment?.step === "signature"
-            ? "w-screen h-[100dvh] max-w-none max-h-none overflow-y-auto rounded-none p-4 sm:p-6"
+            ? "flex h-[100dvh] max-h-none w-screen max-w-none flex-col overflow-hidden rounded-none bg-background p-4 sm:p-6"
             : "max-w-xl max-h-[90vh] overflow-y-auto"}
           data-testid="order-fulfillment-dialog"
         >
@@ -2054,7 +2085,7 @@ export default function Orders({ mode }) {
             </DialogTitle>
           </DialogHeader>
           {fulfillment && (
-            <div className="space-y-4">
+            <div className={fulfillment.step === "signature" ? "flex min-h-0 flex-1 flex-col gap-3" : "space-y-4"}>
               {fulfillment.step === "review" ? (
                 <>
                   <div className="rounded border p-3 space-y-2">
@@ -2162,10 +2193,14 @@ export default function Orders({ mode }) {
                 </>
               ) : (
                 <>
-                  <p className="text-sm text-neutral-600">Peça ao cliente para assinar no espaço abaixo. No celular, gire o aparelho para a horizontal.</p>
-                  <CustomerSignaturePad initialValue={fulfillment.signature} onChange={(signature) => setFulfillment((current) => current ? { ...current, signature } : current)} />
+                  <p className="text-sm text-neutral-600" data-testid="signature-landscape-hint">
+                    {signatureLandscape?.locked
+                      ? "Tela virada para a horizontal: peça ao cliente para assinar no espaço abaixo."
+                      : "Peça ao cliente para assinar no espaço abaixo. Se a tela não virar sozinha, gire o aparelho para a horizontal."}
+                  </p>
+                  <CustomerSignaturePad wide initialValue={fulfillment.signature} onChange={(signature) => setFulfillment((current) => current ? { ...current, signature } : current)} />
                   <div className="flex flex-wrap justify-between gap-2">
-                    <button className="lm-btn lm-btn-outline" onClick={() => setFulfillment((current) => current ? { ...current, step: "review" } : current)}>Voltar à conferência</button>
+                    <button className="lm-btn lm-btn-outline" onClick={backToFulfillmentReview}>Voltar à conferência</button>
                     <button className="lm-btn lm-btn-olive" onClick={completeOrder} disabled={isPending("fulfill-order")} data-testid="confirm-order-fulfillment">
                       <Check size={14}/>{isPending("fulfill-order") ? "Registrando..." : "Confirmar e lançar estoque"}
                     </button>

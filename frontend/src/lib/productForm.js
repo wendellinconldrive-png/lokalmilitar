@@ -13,7 +13,39 @@ export function buildProductPayload(editing) {
       ? { size: size.size, stock_min: Number(stock_min || 0) }
       : { ...size, stock: Number(size.stock || 0), stock_min: Number(stock_min || 0) }
   ));
+  product.measurements = cleanMeasurements(product.measurements);
   return product;
+}
+
+// Medidas livres do produto (cintura, quadril, gancho...): linha em
+// branco não salva; nome e valor são obrigatórios nas demais.
+export function cleanMeasurements(measurements) {
+  return (measurements || [])
+    .map((entry) => ({
+      name: String(entry?.name || "").trim(),
+      value: String(entry?.value || "").trim(),
+      unit: String(entry?.unit || "cm").trim() || "cm",
+    }))
+    .filter((entry) => entry.name || entry.value);
+}
+
+export function validateMeasurements(editing) {
+  const seen = new Set();
+  for (const entry of cleanMeasurements(editing.measurements)) {
+    if (!entry.name || !entry.value) {
+      return "Informe o nome e o valor de cada medida do produto";
+    }
+    const key = entry.name.toLocaleLowerCase();
+    if (seen.has(key)) return `Medida duplicada no produto: ${entry.name}`;
+    seen.add(key);
+  }
+  return null;
+}
+
+export function formatMeasurements(product) {
+  return cleanMeasurements(product?.measurements)
+    .map((entry) => `${entry.name}: ${entry.value} ${entry.unit}`)
+    .join(" · ");
 }
 
 export function validateProductGrade(editing) {

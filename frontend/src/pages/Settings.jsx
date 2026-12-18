@@ -25,6 +25,7 @@ import {
   resolveSettingsCategory,
   visibleSettingsCategories,
 } from "@/pages/settingsSections";
+import CustomNoticesSettings from "@/pages/CustomNoticesSettings";
 import {
   chooseBackupDirectory,
   clearBackupDirectory,
@@ -1221,6 +1222,7 @@ export default function Settings() {
           </div>
         )}
       </section>
+      <CustomNoticesSettings />
       {isAdmin && <section className="lokal-panel p-4 space-y-3" data-testid="google-calendar-settings">
         <div>
           <h2 className="lokal-stencil text-sm mb-1">Integração com Google Agenda</h2>

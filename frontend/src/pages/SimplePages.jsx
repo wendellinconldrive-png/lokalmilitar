@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Printer } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import CustomerAddressFields from "@/components/CustomerAddressFields";
+import CustomerProductPricesField from "@/components/CustomerProductPricesField";
 import { customerAddressWithComplement, formatCustomerPhone } from "@/lib/customerFields";
 import { buildReportHtml, summarizeBy, sumValues } from "@/lib/reportPrint";
 
@@ -17,20 +18,21 @@ export function Customers() {
   const sortByCustomerName = (first, second) => first.name.localeCompare(second.name, "pt-BR", { sensitivity: "base" });
   return (
     <CrudPage title="Clientes" subtitle="Cadastro de clientes militares e lojas" endpoint="customers" testid="customers"
-      defaults={{ phone: "", cep: "", address_number: "", address: "", housing_type: "", address_block: "", address_apartment: "", distance_km: 0 }}
+      defaults={{ phone: "", cep: "", address_number: "", address: "", housing_type: "", address_block: "", address_apartment: "", distance_km: 0, product_prices: [] }}
       sortRows={sortByCustomerName}
-      prepareEdit={(customer) => ({ ...customer, phone: formatCustomerPhone(customer.phone) })}
+      prepareEdit={(customer) => ({ ...customer, phone: formatCustomerPhone(customer.phone), product_prices: customer.product_prices || [] })}
       fields={[
         { key: "name", label: "Nome / Loja", required: true, wide: true },
         { key: "cpf", label: "CPF / CNPJ" },
         { key: "phone", label: "Celular", onChange: (value) => ({ phone: formatCustomerPhone(value) }) },
         { key: "address", label: "CEP e endereço", wide: true, render: (props) => <CustomerAddressFields {...props} showHousing /> },
         { key: "distance_km", label: "KM do depósito até o endereço", type: "number" },
+        { key: "product_prices", label: "Preços específicos deste cliente", wide: true, render: (props) => <CustomerProductPricesField {...props} /> },
       ]}
       columns={[
         { key: "name", label: "NOME / LOJA" }, { key: "cpf", label: "CPF" },
         { key: "phone", label: "CELULAR", render: (customer) => formatCustomerPhone(customer.phone) },
-        { key: "address", label: "ENDEREÇO", render: (customer) => customerAddressWithComplement(customer) }, { key: "distance_km", label: "KM DO DEPÓSITO" },
+        { key: "address", label: "ENDEREÇO", render: (customer) => customerAddressWithComplement(customer) }, { key: "distance_km", label: "KM DO DEPÓSITO" }, { key: "product_prices", label: "PREÇOS DELE", render: (customer) => (customer.product_prices?.length ? `${customer.product_prices.length} produto(s)` : "—") },
       ]} />
   );
 }
