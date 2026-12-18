@@ -289,7 +289,7 @@ export default function Commissions() {
         <VendorsPanel vendors={vendors} onEdit={editVendor} onDelete={deleteVendor} />
       </div>
 
-      <div className="mb-3">
+      <div className="lm-toolbar">
         <FilterMenu
           title="Filtros de comissões"
           description="Refine por funcionário, período e situação."

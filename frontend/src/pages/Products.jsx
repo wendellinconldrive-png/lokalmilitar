@@ -17,18 +17,28 @@ import {
 } from "@/lib/productStockShare";
 import { LOGO_DATA_URL } from "@/lib/logoData";
 import { newIdempotencyKey } from "@/lib/idempotency";
-import { buildProductPayload, formatMeasurements, validateMeasurements, validateProductGrade } from "@/lib/productForm";
+import { buildProductPayload, expandLegacyMeasurements, formatMeasurements, measurementNames, validateMeasurements, validateProductGrade } from "@/lib/productForm";
+import { addRowSectionFromFocus, focusFieldByTestId, isAddRowShortcut } from "@/lib/addRowShortcut";
 import {
   measurementsShareFileName,
   measurementsShareList,
   measurementsShareMessage,
+  measurementsShareTable,
 } from "@/lib/productMeasurementsShare";
 
 const BLANK = { name: "", sku: "", category_id: "", subcategory_id: "", color: "", brand: "", shelf: "", cost: 0, price: 0, commission: 1, sizes: [], measurements: [], stock_min: 0, linked_ids: [], photo_url: "" };
 
 const productForEditing = (product) => {
   const copy = JSON.parse(JSON.stringify(product));
-  return { ...copy, measurements: copy.measurements || [], stock_min: copy.sizes?.[0]?.stock_min ?? 0 };
+  const measurements = copy.measurements || [];
+  return {
+    ...copy,
+    // Medidas antigas sem tamanho viram base de todos os tamanhos.
+    measurements: expandLegacyMeasurements(measurements, copy.sizes || []),
+    _legacyMeasurementsExpanded: measurements.some((entry) => !String(entry?.size || "").trim())
+      && (copy.sizes || []).length > 0,
+    stock_min: copy.sizes?.[0]?.stock_min ?? 0,
+  };
 };
 
 const Field = ({ label, children, wide }) => (
@@ -246,11 +256,12 @@ function ProductStockShareCard({ product, includePhoto, generatedAt, captureRef 
   );
 }
 
-// Mesma identidade do card da grade, com a lista de medidas no lugar das
-// quantidades: faixa preta com logo, "Medidas do produto" acima do nome,
-// somente o nome do produto e nada de preço/custo.
+// Mesma identidade do card da grade, com a tabela tamanho × medidas no
+// lugar das quantidades: faixa preta com logo, "Medidas do produto"
+// acima do nome, somente o nome do produto e nada de preço/custo.
 function ProductMeasurementsShareCard({ product, includePhoto, captureRef }) {
-  const measurements = measurementsShareList(product);
+  const { names, rows } = measurementsShareTable(product);
+  const valueFontSize = names.length > 3 ? 22 : 27;
   return (
     <div
       ref={captureRef}
@@ -274,22 +285,44 @@ function ProductMeasurementsShareCard({ product, includePhoto, captureRef }) {
           />
         )}
         <div style={{ marginTop: 34, border: "2px solid #4B5320", borderRadius: 16, overflow: "hidden", background: "#ffffff" }}>
-          {measurements.map((entry, index) => (
-            <div
-              key={entry.name}
-              style={{
-                display: "flex", justifyContent: "space-between", alignItems: "center",
-                padding: "20px 28px",
-                borderTop: index === 0 ? "none" : "1px solid #e3ddcf",
-                background: index % 2 ? "#f7f3e8" : "#ffffff",
-              }}
-            >
-              <span style={{ fontSize: 28, fontWeight: 600 }}>{entry.name}</span>
-              <span style={{ fontSize: 32, fontWeight: 800, color: "#4B5320" }}>
-                {entry.value}<span style={{ fontSize: 20, fontWeight: 600, color: "#555555" }}> {entry.unit}</span>
-              </span>
-            </div>
-          ))}
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead>
+              <tr style={{ background: "#111111", color: "#E9DFC6" }}>
+                <th style={{ padding: "16px 20px", fontSize: 21, textAlign: "left" }}>Tamanho</th>
+                {names.map((name) => (
+                  <th key={name} style={{ padding: "16px 12px", fontSize: 21, textAlign: "center" }}>{name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={row.size || index} style={{ background: index % 2 ? "#f7f3e8" : "#ffffff" }}>
+                  <td style={{ padding: "18px 20px", fontSize: 30, fontWeight: 800, borderTop: index === 0 ? "none" : "1px solid #e3ddcf" }}>
+                    {row.size || "—"}
+                  </td>
+                  {names.map((name) => {
+                    const entry = row.values[name];
+                    return (
+                      <td
+                        key={name}
+                        style={{
+                          padding: "18px 12px", fontSize: valueFontSize, fontWeight: 800,
+                          color: "#4B5320", textAlign: "center",
+                          borderTop: index === 0 ? "none" : "1px solid #e3ddcf",
+                        }}
+                      >
+                        {entry ? (
+                          <>{entry.value}<span style={{ fontSize: 17, fontWeight: 600, color: "#555555" }}> {entry.unit}</span></>
+                        ) : (
+                          <span style={{ color: "#bbbbbb" }}>—</span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -404,7 +437,7 @@ export default function Products() {
   const shareProductImage = async (product, kind) => {
     if (sharingProductId) return;
     if (kind === "measurements" && measurementsShareList(product).length === 0) {
-      toast.info("Este produto ainda não tem medidas cadastradas. Edite o produto e adicione as medidas com o botão + Medida.");
+      toast.info("Este produto ainda não tem medidas cadastradas. Edite o produto e adicione as medidas de cada tamanho com o botão + Medida.");
       return;
     }
     setSharingProductId(`${product.id}:${kind}`);
@@ -469,8 +502,47 @@ export default function Products() {
   };
   const shareProductStock = (product) => shareProductImage(product, "stock");
   const shareProductMeasurements = (product) => shareProductImage(product, "measurements");
-  const setSize = (i, patch) => setEditing((e) => { const sz = [...e.sizes]; sz[i] = { ...sz[i], ...patch }; return { ...e, sizes: sz }; });
+  const setSize = (i, patch) => setEditing((e) => {
+    const sz = [...e.sizes];
+    const previousLabel = sz[i]?.size;
+    sz[i] = { ...sz[i], ...patch };
+    // Renomear o tamanho leva as medidas dele junto.
+    const measurements = patch.size !== undefined && previousLabel
+      ? (e.measurements || []).map((entry) => (entry.size === previousLabel ? { ...entry, size: patch.size } : entry))
+      : e.measurements;
+    return { ...e, sizes: sz, measurements };
+  });
+  const removeSize = (i) => setEditing((e) => {
+    const label = e.sizes[i]?.size;
+    return {
+      ...e,
+      sizes: e.sizes.filter((_, x) => x !== i),
+      measurements: (e.measurements || []).filter((entry) => entry.size !== label),
+    };
+  });
   const addSize = (size = "") => setEditing((e) => (e.sizes.some((s) => s.size === size && size) ? e : { ...e, sizes: [...e.sizes, { size, stock: 0, stock_min: Number(e.stock_min || 0) }] }));
+  const addMeasurement = (size, name = "") => {
+    const index = (editing?.measurements || []).length;
+    setEditing((e) => e && ({
+      ...e,
+      measurements: [...(e.measurements || []), { size, name, value: "", unit: "cm" }],
+    }));
+    focusFieldByTestId(name ? `p-measurement-value-${index}` : `p-measurement-name-${index}`);
+  };
+  // Ctrl+Mais dentro das medidas de um tamanho cria outra medida
+  // naquele tamanho; fora da seção, nada acontece (zoom normal).
+  useEffect(() => {
+    if (!editing) return undefined;
+    const handleShortcut = (event) => {
+      if (!isAddRowShortcut(event)) return;
+      const section = addRowSectionFromFocus(event.target);
+      if (section?.section !== "measurements") return;
+      event.preventDefault();
+      addMeasurement(section.size);
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  });
   const toggleMountableFilter = () => {
     const nextParams = new URLSearchParams(params);
     if (showMountable) nextParams.delete("montaveis");
@@ -776,30 +848,107 @@ export default function Products() {
                       onChange={(e) => setSize(i, { stock: Number(e.target.value) })}
                       data-testid={`p-stock-${i}`}
                     />
-                    <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, sizes: editing.sizes.filter((_, x) => x !== i) })}>remover</button>
+                    <button type="button" className="text-red-700 text-xs" onClick={() => removeSize(i)}>remover</button>
                   </div>
                 ))}
               </div>
 
               <div className="lm-card p-3" data-testid="product-measurements-form">
-                <div className="flex items-center justify-between">
-                  <div className="font-head text-sm">Medidas</div>
-                  <button type="button" className="lm-btn lm-btn-outline !py-1 !px-2 !text-xs" onClick={() => setEditing({ ...editing, measurements: [...(editing.measurements || []), { name: "", value: "", unit: "cm" }] })} data-testid="p-add-measurement">+ Medida</button>
-                </div>
-                <p className="text-xs text-neutral-500 mt-1">Você define os nomes: cintura, quadril, gancho e por aí vai. Valor livre, ex.: 82 ou 80-84.</p>
-                {(editing.measurements || []).length > 0 && (
-                  <div className="grid grid-cols-[1fr_1fr_64px_auto] gap-2 mt-2 font-head text-[11px] text-neutral-600">
-                    <span>Nome da medida</span><span>Medida</span><span>Unidade</span><span></span>
-                  </div>
+                <div className="font-head text-sm">Medidas por tamanho</div>
+                <p className="text-xs text-neutral-500 mt-1">
+                  Cada tamanho da grade tem as suas medidas (cintura do P, cintura do M...).
+                  Você define os nomes; valor livre, ex.: 82 ou 80-84. Dentro de um tamanho,
+                  Ctrl + Mais (+) cria outra medida dele.
+                </p>
+                {editing._legacyMeasurementsExpanded && (
+                  <p className="mt-2 border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" data-testid="legacy-measurements-notice">
+                    As medidas antigas deste produto (sem tamanho) foram copiadas para todos
+                    os tamanhos como base — ajuste o valor de cada tamanho e salve.
+                  </p>
                 )}
-                {(editing.measurements || []).map((entry, i) => (
-                  <div key={i} className="grid grid-cols-[1fr_1fr_64px_auto] gap-2 mt-1 items-center">
-                    <input className="lm-input" placeholder="Ex.: Cintura" value={entry.name} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, name: e.target.value } : item) })} data-testid={`p-measurement-name-${i}`} aria-label={`Nome da medida ${i + 1}`} />
-                    <input className="lm-input" placeholder="Ex.: 82" inputMode="decimal" value={entry.value} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, value: e.target.value } : item) })} data-testid={`p-measurement-value-${i}`} aria-label={`Valor da medida ${i + 1}`} />
-                    <input className="lm-input" placeholder="cm" value={entry.unit || "cm"} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, unit: e.target.value } : item) })} data-testid={`p-measurement-unit-${i}`} aria-label={`Unidade da medida ${i + 1}`} />
-                    <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, measurements: editing.measurements.filter((_, x) => x !== i) })} aria-label={`Remover medida ${i + 1}`}>remover</button>
-                  </div>
-                ))}
+                <datalist id="product-measurement-names">
+                  {measurementNames(editing.measurements).map((name) => <option key={name} value={name} />)}
+                </datalist>
+                {(() => {
+                  const grade = editing.sizes.map((size) => size.size).filter(Boolean);
+                  const orphanSizes = [...new Set((editing.measurements || [])
+                    .map((entry) => entry.size || "")
+                    .filter((size) => !grade.includes(size)))];
+                  const groups = grade.length
+                    ? [...grade, ...orphanSizes]
+                    : [""];
+                  if (!grade.length && !(editing.measurements || []).length) {
+                    return (
+                      <p className="mt-2 text-xs text-neutral-500">
+                        Adicione os tamanhos na grade acima para cadastrar as medidas de cada um.
+                      </p>
+                    );
+                  }
+                  return groups.map((size) => {
+                    const rows = (editing.measurements || [])
+                      .map((entry, index) => ({ entry, index }))
+                      .filter(({ entry }) => (entry.size || "") === size);
+                    const isOrphan = grade.length > 0 && !grade.includes(size);
+                    const reusableNames = measurementNames(editing.measurements)
+                      .filter((name) => !rows.some(({ entry }) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()));
+                    return (
+                      <div
+                        key={size || "sem-grade"}
+                        className="mt-3 border-t border-neutral-200 pt-3"
+                        data-add-row-section="measurements"
+                        data-add-row-size={size}
+                        data-testid={`product-measurements-size-${size || "sem-grade"}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-head text-sm">
+                            {size ? `Tamanho ${size}` : "Medidas (produto sem grade)"}
+                            {isOrphan && <span className="ml-2 text-xs font-normal text-red-700">fora da grade — remova ou recadastre no tamanho certo</span>}
+                          </div>
+                          {!isOrphan && (
+                            <button
+                              type="button"
+                              className="lm-btn lm-btn-outline !py-1 !px-2 !text-xs"
+                              onClick={() => addMeasurement(size)}
+                              title="Atalho: Ctrl + Mais (+) dentro deste tamanho"
+                              data-testid={`p-add-measurement-${size || "sem-grade"}`}
+                            >
+                              + Medida
+                            </button>
+                          )}
+                        </div>
+                        {rows.length > 0 && (
+                          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_60px_auto] gap-2 mt-2 font-head text-[11px] text-neutral-600">
+                            <span>Nome da medida</span><span>Medida</span><span>Unidade</span><span></span>
+                          </div>
+                        )}
+                        {rows.map(({ entry, index: i }) => (
+                          <div key={i} className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_60px_auto] gap-2 mt-1 items-center">
+                            <input className="lm-input" placeholder="Ex.: Cintura" list="product-measurement-names" value={entry.name} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, name: e.target.value } : item) })} data-testid={`p-measurement-name-${i}`} aria-label={`Nome da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
+                            <input className="lm-input" placeholder="Ex.: 82" inputMode="decimal" value={entry.value} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, value: e.target.value } : item) })} data-testid={`p-measurement-value-${i}`} aria-label={`Valor da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
+                            <input className="lm-input" placeholder="cm" value={entry.unit || "cm"} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, unit: e.target.value } : item) })} data-testid={`p-measurement-unit-${i}`} aria-label={`Unidade da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
+                            <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, measurements: editing.measurements.filter((_, x) => x !== i) })} aria-label={`Remover medida ${i + 1} do tamanho ${size || "sem grade"}`}>remover</button>
+                          </div>
+                        ))}
+                        {!isOrphan && reusableNames.length > 0 && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1">
+                            <span className="text-[11px] text-neutral-500">Reaproveitar nome:</span>
+                            {reusableNames.map((name) => (
+                              <button
+                                key={name}
+                                type="button"
+                                className="chip hover:bg-[#d8cfbc]"
+                                onClick={() => addMeasurement(size, name)}
+                                data-testid={`p-measurement-reuse-${size || "sem-grade"}-${name}`}
+                              >
+                                + {name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
               </div>
 
               <LinkPicker editing={editing} setEditing={setEditing} products={products} />

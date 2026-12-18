@@ -86,6 +86,54 @@ export default function AppLayout() {
   }, [user?.id]);
 
   useEffect(() => { window.scrollTo(0, 0); setOpen(false); }, [location.pathname]);
+
+  // Cabeçalho fixo: a barra de busca/filtros (.lm-toolbar) gruda logo
+  // abaixo do cabeçalho da página (.lm-page-head). Como a altura do
+  // cabeçalho varia (subtítulo/botões quebrando de linha) e o Estoque tem
+  // duas barras, mede as alturas reais e empilha os `top` sem sobrepor.
+  // No celular o título rola e a barra gruda abaixo da barra superior (48px).
+  useEffect(() => {
+    const main = document.querySelector("main");
+    if (!main) return undefined;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const head = main.querySelector(".lm-page-head");
+        const toolbars = main.querySelectorAll(".lm-toolbar");
+        let top = window.innerWidth >= 768
+          ? (head ? head.getBoundingClientRect().height : 0)
+          : 48;
+        toolbars.forEach((toolbar) => {
+          toolbar.style.top = `${Math.round(top)}px`;
+          top += toolbar.getBoundingClientRect().height;
+        });
+      });
+    };
+    measure();
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    let observed = [];
+    const observeTargets = () => {
+      if (!resizeObserver) return;
+      const targets = [...main.querySelectorAll(".lm-page-head, .lm-toolbar")];
+      if (targets.length === observed.length && targets.every((el, index) => el === observed[index])) return;
+      observed = targets;
+      resizeObserver.disconnect();
+      targets.forEach((el) => resizeObserver.observe(el));
+    };
+    observeTargets();
+    const mutationObserver = typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => { observeTargets(); measure(); })
+      : null;
+    mutationObserver?.observe(main, { childList: true, subtree: true });
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [location.pathname]);
   useEffect(() => {
     if (!open) return undefined;
     const previous = document.body.style.overflow;
@@ -414,7 +462,7 @@ export default function AppLayout() {
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 p-4 md:p-6 pt-16 md:pt-6" style={{ background: "var(--system-bg-color)" }}>
+      <main className="flex-1 min-w-0 p-4 md:p-6 pt-16 md:pt-0" style={{ background: "var(--system-bg-color)" }}>
         <Suspense fallback={<PageLoading />}>
           <Outlet />
         </Suspense>
