@@ -82,6 +82,12 @@ def test_delivery_and_due_date_valid_pass():
     _validate_order_payload(payload, payload)
 
 
+@pytest.mark.parametrize("delivery_type", ["ENTREGA", "RETIRADA", "CORREIO", "A_PE", "UBER"])
+def test_all_delivery_types_valid(delivery_type):
+    payload = valid_payload(delivery_type=delivery_type)
+    _validate_order_payload(payload, payload)
+
+
 @pytest.mark.parametrize("overrides", [
     {"delivery_type": "MOTOBOY"},
     {"expected_date": "20/12/2026"},

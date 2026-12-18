@@ -1,4 +1,4 @@
-import { buildCustomerAddress, formatCustomerCep, formatCustomerPhone, shouldAutoLookupCep, shouldCalculateDistance } from "./customerFields";
+import { buildCustomerAddress, customerAddressWithComplement, formatAddressComplement, formatCustomerCep, formatCustomerPhone, shouldAutoLookupCep, shouldCalculateDistance } from "./customerFields";
 
 describe("customer registration field formatting", () => {
   test("formats CEP digits for display", () => {
@@ -35,5 +35,16 @@ describe("busca automática de CEP e distância", () => {
     expect(shouldCalculateDistance(editing, "21745590|550|Rua A, 550")).toBe(false);
     expect(shouldCalculateDistance({ ...editing, address: "Rua B, 550" }, "21745590|550|Rua A, 550")).toBe(true);
     expect(shouldCalculateDistance({ ...editing, address_number: "" }, "")).toBe(true); // sem número: rua/CEP aproximado, nunca km zerado
+  });
+});
+
+describe("complemento de moradia", () => {
+  test("apartamento com bloco e apto; casa; antigo sem tipo", () => {
+    expect(formatAddressComplement({ housing_type: "APARTAMENTO", address_block: "B", address_apartment: "302" }))
+      .toBe("Apartamento · Bloco B · Apto 302");
+    expect(formatAddressComplement({ housing_type: "APARTAMENTO" })).toBe("Apartamento");
+    expect(formatAddressComplement({ housing_type: "CASA" })).toBe("Casa");
+    expect(formatAddressComplement({})).toBe("");
+    expect(customerAddressWithComplement({ address: "Rua A, 10", housing_type: "CASA" })).toBe("Rua A, 10 · Casa");
   });
 });

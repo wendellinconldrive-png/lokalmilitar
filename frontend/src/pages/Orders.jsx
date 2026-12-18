@@ -23,7 +23,7 @@ const BLANK_ORDER = {
   discount: 0, payment: "PIX", notes: "", avulsa: false, original_order_id: "",
   expected_date: "", delivery_type: "", payment_due_date: "",
 };
-const DELIVERY_TYPE_LABELS = { ENTREGA: "Entrega", RETIRADA: "Retirada", CORREIO: "Correio" };
+const DELIVERY_TYPE_LABELS = { ENTREGA: "Entrega com veículo", RETIRADA: "Retirada", CORREIO: "Correio", A_PE: "A pé", UBER: "Uber" };
 const ORDER_STATUSES = ["Anotado", "Separado", "Entregue", "Retirado", "Cancelado"];
 const EDITABLE_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
 const BULK_ORDER_STATUSES = ["Anotado", "Separado", "Cancelado"];
@@ -787,6 +787,8 @@ export default function Orders({ mode }) {
         ENTREGA: "Pedido entregue e estoque atualizado",
         RETIRADA: "Pedido retirado e estoque atualizado",
         CORREIO: "Pedido enviado por correio/transportadora e estoque atualizado",
+        A_PE: "Pedido entregue a pé e estoque atualizado",
+        UBER: "Pedido enviado por Uber e estoque atualizado",
       };
       toast.success(completionMessage[fulfillment.delivery_type]);
       closeFulfillment();
@@ -1870,9 +1872,11 @@ export default function Orders({ mode }) {
                 <label><div className="text-[11px] font-mono text-neutral-500">Tipo de entrega</div>
                   <select className="input" value={editing.delivery_type || ""} onChange={e=>setEditing({...editing, delivery_type:e.target.value})} data-testid="order-delivery-type">
                     <option value="">A definir</option>
-                    <option value="ENTREGA">Entrega</option>
+                    <option value="ENTREGA">Entrega com veículo</option>
                     <option value="RETIRADA">Retirada pelo cliente</option>
                     <option value="CORREIO">Correio/transportadora</option>
+                    <option value="A_PE">A pé</option>
+                    <option value="UBER">Uber</option>
                   </select></label>
                 <label><div className="text-[11px] font-mono text-neutral-500">Data prevista</div>
                   <input type="date" className="input" value={editing.expected_date || ""} onChange={e=>setEditing({...editing, expected_date:e.target.value})} data-testid="order-expected-date"/></label>
@@ -2083,9 +2087,11 @@ export default function Orders({ mode }) {
                     <select className="input mt-1" value={fulfillment.delivery_type}
                       onChange={(event) => setFulfillment({ ...fulfillment, delivery_type: event.target.value, vehicle_id: "" })}
                       data-testid="fulfillment-delivery-type">
-                      <option value="ENTREGA">Entrega</option>
+                      <option value="ENTREGA">Entrega com veículo</option>
                       <option value="RETIRADA">Retirada pelo cliente</option>
                       <option value="CORREIO">Correio/transportadora</option>
+                      <option value="A_PE">A pé</option>
+                      <option value="UBER">Uber</option>
                     </select>
                   </label>
                   {fulfillment.delivery_type === "ENTREGA" && (

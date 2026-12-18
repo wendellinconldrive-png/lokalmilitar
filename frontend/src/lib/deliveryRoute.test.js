@@ -10,6 +10,8 @@ describe("rota do dia", () => {
     { id: "5", status: "Entregue", delivery_type: "ENTREGA", expected_date: "2026-12-18" },
     { id: "6", status: "Separado", delivery_type: "RETIRADA", expected_date: "2026-12-18" },
     { id: "7", status: "Cancelado", delivery_type: "ENTREGA", expected_date: "2026-12-18" },
+    { id: "8", status: "Separado", delivery_type: "A_PE", expected_date: "2026-12-18" },
+    { id: "9", status: "Separado", delivery_type: "UBER", expected_date: "2026-12-18" },
   ];
 
   test("seleciona só entregas pendentes de hoje ou atrasadas", () => {
