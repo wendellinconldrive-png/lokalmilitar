@@ -16,6 +16,7 @@ import {
   normalizeHexColor,
   sameAppearance,
 } from "@/lib/appearance";
+import { SCREENSAVER_MINUTE_OPTIONS, normalizeScreensaver } from "@/lib/screensaver";
 import { toast } from "sonner";
 import { Trash2, Download, Upload, Bell, CalendarDays, RefreshCw, FolderOpen, Palette, Building2, Users, DatabaseBackup } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
@@ -101,6 +102,7 @@ const ColorField = ({ label, value, onChange, testId }) => (
 // visual tem um controle, a prévia é imediata e um único salvar grava tudo.
 function AppearanceSection({ appearance, savedAppearance, previewAppearance, onSave, onDiscard, onReset, saving, resetting }) {
   const { background_color: bg, panel_color: panel, theme } = appearance;
+  const screensaver = normalizeScreensaver(appearance.screensaver);
   const dirty = !sameAppearance(appearance, savedAppearance);
   const previewTheme = (patch) => previewAppearance({ theme: patch });
   return (
@@ -187,6 +189,39 @@ function AppearanceSection({ appearance, savedAppearance, previewAppearance, onS
           aria-label="Prévia do fundo dos cabeçalhos"
           data-testid="metallic-header-gradient-preview"
         />
+      </div>
+
+
+      <div className="border rounded p-3 mt-3 space-y-3" data-testid="screensaver-settings">
+        <h3 className="font-head text-xs">Protetor de tela</h3>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={screensaver.enabled}
+            onChange={(event) => previewAppearance({ screensaver: { enabled: event.target.checked } })}
+            data-testid="screensaver-enabled"
+          />
+          Mostrar a logo Lokal Militar quando ficar sem usar a página
+        </label>
+        <label className="block max-w-xs">
+          <div className="text-[11px] font-head text-neutral-600 mb-1">Tempo sem acessar</div>
+          <select
+            className="lm-input"
+            value={screensaver.minutes}
+            disabled={!screensaver.enabled}
+            onChange={(event) => previewAppearance({ screensaver: { minutes: Number(event.target.value) } })}
+            data-testid="screensaver-minutes"
+          >
+            {SCREENSAVER_MINUTE_OPTIONS.map((minutes) => (
+              <option key={minutes} value={minutes}>{minutes} {minutes === 1 ? "minuto" : "minutos"}</option>
+            ))}
+          </select>
+        </label>
+        <p className="text-xs text-neutral-500">
+          Sem mouse, teclado ou toque pelo tempo escolhido, a tela mostra só a logo sobre fundo preto.
+          Qualquer movimento volta na hora para onde você estava, sem perder nada em tela.
+          Não entra durante assinatura, impressão ou com janela aberta.
+        </p>
       </div>
 
       <div className="lm-card p-3 mt-3" data-testid="theme-preview">

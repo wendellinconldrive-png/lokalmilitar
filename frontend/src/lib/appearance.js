@@ -8,6 +8,8 @@
 // Os nomes gravados no servidor não mudam, para a aparência atual de
 // produção continuar exatamente a mesma depois da correção.
 
+import { normalizeScreensaver } from "./screensaver";
+
 export const DEFAULT_BACKGROUND_COLOR = "#F5F0E6";
 export const DEFAULT_PANEL_COLOR = "#FBF9F4";
 
@@ -102,6 +104,7 @@ export function normalizeAppearance(settings) {
     background_color: normalizeHexColor(source.background_color, DEFAULT_BACKGROUND_COLOR),
     panel_color: normalizeHexColor(source.panel_color, DEFAULT_PANEL_COLOR),
     theme: normalizeTheme(source.theme),
+    screensaver: normalizeScreensaver(source.screensaver),
   };
 }
 
@@ -115,6 +118,7 @@ export function appearancePayload(appearance) {
     background_color: normalized.background_color,
     panel_color: normalized.panel_color,
     theme: normalized.theme,
+    screensaver: normalized.screensaver,
   };
 }
 

@@ -4556,7 +4556,7 @@ async def get_settings(user: dict = Depends(get_current_user)):
 
 @api.put("/settings")
 async def update_settings(payload: dict, request: Request, user: dict = Depends(get_current_user)):
-    appearance_fields = {"background_color", "panel_color", "theme", "dashboard_preferences"}
+    appearance_fields = {"background_color", "panel_color", "theme", "dashboard_preferences", "screensaver"}
     allowed_fields = (set(Settings.model_fields) - {"id"}) | appearance_fields
     payload = {key: value for key, value in payload.items() if key in allowed_fields}
     if user.get("role") == "visualizador" and set(payload) & appearance_fields:
@@ -4617,6 +4617,17 @@ async def update_settings(payload: dict, request: Request, user: dict = Depends(
             **((current or {}).get("theme") or {}),
             **normalized_theme,
         }
+    if "screensaver" in payload:
+        # Protetor de tela da Aparência: ligado/desligado + tempo de
+        # inatividade entre as opções que a tela oferece.
+        screensaver = payload["screensaver"]
+        if not isinstance(screensaver, dict):
+            raise HTTPException(400, "Protetor de tela inválido")
+        enabled = screensaver.get("enabled", True)
+        minutes = screensaver.get("minutes", 5)
+        if not isinstance(enabled, bool) or isinstance(minutes, bool) or minutes not in (1, 2, 5, 10, 15, 30):
+            raise HTTPException(400, "Protetor de tela inválido")
+        payload["screensaver"] = {"enabled": enabled, "minutes": minutes}
     if "dashboard_preferences" in payload:
         # Seleção e ordem dos balões: só chaves conhecidas e tipos que a
         # tela sabe aplicar. Antes qualquer valor era gravado cru (ordem

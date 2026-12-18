@@ -450,6 +450,46 @@ select option:checked, select option:focus, select option:hover {
   .lm-settings-content { flex: 1 1 auto; }
 }
 
-/* Histórico de estoque agrupado: itens expandidos dentro do grupo */
-.lm-history-group-items { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+/* Histórico de estoque agrupado: itens expandidos recuados em relação à
+   borda do grupo, com guia lateral discreta, para não se confundirem com
+   as movimentações avulsas logo abaixo. */
+.lm-history-group-items {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 10px 0 2px 18px; padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, var(--olive) 45%, transparent);
+}
 .lm-history-nested { background: rgba(0, 0, 0, 0.03); box-shadow: none; }
+.lm-table tbody tr.lm-history-nested-row { background: rgba(0, 0, 0, 0.03); }
+.lm-table tbody tr.lm-history-nested-row td:first-child {
+  padding-left: 40px !important;
+  background-image: linear-gradient(
+    to right,
+    transparent 17px,
+    color-mix(in srgb, var(--olive) 45%, transparent) 17px,
+    color-mix(in srgb, var(--olive) 45%, transparent) 20px,
+    transparent 20px
+  );
+}
+
+/* Protetor de tela: logo sobre fundo preto, relógio discreto embaixo.
+   Camada visual apenas — acordar devolve a tela exatamente como estava. */
+.lm-screensaver {
+  position: fixed; inset: 0; z-index: 100;
+  background: #000; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 28px; padding: 24px;
+  animation: lm-screensaver-in 600ms ease both;
+}
+@keyframes lm-screensaver-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lm-screensaver { animation: none; } }
+.lm-screensaver-logo { width: min(560px, 82vw); display: block; }
+.lm-screensaver-clock {
+  color: #E9DFC6; text-align: center;
+  font-family: var(--font-head); font-size: clamp(28px, 5vw, 44px); line-height: 1.1;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.lm-screensaver-clock span {
+  font-family: var(--font-body); font-size: 14px; color: rgba(233, 223, 198, 0.65);
+  text-transform: capitalize;
+}
+@media print { .lm-screensaver { display: none !important; } }
