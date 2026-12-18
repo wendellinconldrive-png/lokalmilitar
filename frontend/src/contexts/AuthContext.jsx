@@ -1,6 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { clearOfflineData, isNetworkFailure } from "@/lib/offline";
+import {
+  SESSION_TIMEOUT_MS, dismissSplash, optimisticUser, readSavedUser, readToken,
+  withSessionTimeout,
+} from "@/lib/session";
 import { DEFAULT_DASHBOARD_PREFERENCES, mergeDashboardPreferences } from "@/pages/dashboardPreferences";
 import {
   DEFAULT_APPEARANCE,
@@ -52,13 +56,10 @@ export function AuthProvider({ children }) {
   // resolve — online, offline pela base local ou indo para o login.
   useEffect(() => {
     if (user === undefined) return undefined;
-    const splash = document.getElementById("lm-splash");
-    if (!splash) return undefined;
-    splash.classList.add("lm-splash-hide");
-    document.documentElement.style.overflow = "visible";
-    document.body.style.overflow = "visible";
-    const timer = window.setTimeout(() => splash.remove(), 500);
-    return () => window.clearTimeout(timer);
+    // Remove o nó de uma vez (não só esconde): já houve caso de a sessão
+    // resolver, o conteúdo carregar atrás e o splash nunca sair.
+    dismissSplash();
+    return undefined;
   }, [user]);
 
   useEffect(() => {
@@ -128,23 +129,67 @@ export function AuthProvider({ children }) {
       commitAppearance(response.data);
       if (response.data.dashboard_preferences) applyDashboardPreferences(response.data.dashboard_preferences);
     };
+    const loadSettings = () => {
+      api.get("/settings").then(applySettings).catch((error) => {
+        console.error("Não foi possível carregar as configurações.", error);
+      });
+    };
+    const clearSession = () => {
+      localStorage.removeItem("lokal_token");
+      sessionStorage.removeItem("lokal_token");
+      localStorage.removeItem("lokal_user");
+      sessionStorage.removeItem("lokal_user");
+    };
     const initialize = async () => {
-      const modeRequest = api.get("/auth/mode").catch((error) => {
+      const token = readToken();
+      const savedUser = readSavedUser();
+      const optimistic = optimisticUser({ token, savedUser });
+
+      // Entrada otimista: com token + usuário salvo, a sessão resolve já
+      // e o splash sai; a revalidação roda em segundo plano. Antes a
+      // abertura esperava /auth/mode sem timeout e, com o servidor
+      // acordando, a tela de carregamento ficava pendurada.
+      if (optimistic) {
+        setUser(optimistic);
+        loadSettings();
+      }
+
+      // Modo público nunca trava a sessão: timeout curto e resultado
+      // aplicado quando voltar.
+      const modeRequest = withSessionTimeout(
+        api.get("/auth/mode", { timeout: SESSION_TIMEOUT_MS }),
+      ).catch((error) => {
         console.error("Não foi possível verificar o modo de acesso.", error);
         return null;
       });
-      const token = localStorage.getItem("lokal_token") || sessionStorage.getItem("lokal_token");
-      const userRequest = token
-        ? api.get("/auth/me").then((response) => ({ response }), (error) => ({ error }))
-        : null;
+
       if (token) {
-        api.get("/settings").then(applySettings).catch((error) => {
-          console.error("Não foi possível carregar as configurações.", error);
-        });
+        try {
+          const response = await withSessionTimeout(
+            api.get("/auth/me", { timeout: SESSION_TIMEOUT_MS }),
+          );
+          if (!cancelled) {
+            setUser(response.data);
+            const storage = localStorage.getItem("lokal_token") ? localStorage : sessionStorage;
+            storage.setItem("lokal_user", JSON.stringify(response.data));
+            if (!optimistic) loadSettings();
+          }
+        } catch (error) {
+          if (cancelled) return;
+          if (isNetworkFailure(error)) {
+            // Offline/servidor dormindo: mantém a entrada otimista; sem
+            // usuário salvo não há como entrar offline, vai para o login.
+            if (!optimistic) setUser(null);
+          } else {
+            clearSession();
+            setUser(null);
+          }
+        }
       }
+
       const modeResponse = await modeRequest;
-      const isPublic = Boolean(modeResponse?.data?.public_access);
       if (cancelled) return;
+      const isPublic = Boolean(modeResponse?.data?.public_access);
       setPublicAccess(isPublic);
       if (!isPublic) sessionStorage.removeItem("lokal_public_access");
 
@@ -157,39 +202,7 @@ export function AuthProvider({ children }) {
           role: "admin",
         } : null;
         setUser(publicUser);
-        if (publicUser) {
-          api.get("/settings").then(applySettings).catch((error) => {
-            console.error("Não foi possível carregar as configurações.", error);
-          });
-        }
-        return;
-      }
-      try {
-        const { response, error } = await userRequest;
-        if (error) throw error;
-        if (!cancelled) {
-          setUser(response.data);
-        }
-      } catch (error) {
-        // Offline com sessão salva: entra com o usuário guardado e opera
-        // na base local; a sessão é revalidada quando a rede voltar.
-        if (!cancelled && isNetworkFailure(error)) {
-          try {
-            const saved = JSON.parse(
-              localStorage.getItem("lokal_user") || sessionStorage.getItem("lokal_user") || "null",
-            );
-            if (saved?.id) { setUser(saved); return; }
-          } catch { /* segue para login */ }
-        }
-        if (!cancelled) {
-          setUser(null);
-          if (error.response) {
-            localStorage.removeItem("lokal_token");
-            sessionStorage.removeItem("lokal_token");
-            localStorage.removeItem("lokal_user");
-            sessionStorage.removeItem("lokal_user");
-          }
-        }
+        if (publicUser) loadSettings();
       }
     };
     initialize();

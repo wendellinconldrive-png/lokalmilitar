@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@/index.css";
 import App from "@/App";
+import { dismissSplash, runLegacyCleanupOnce } from "@/lib/session";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,9 +23,14 @@ root.render(
   </React.StrictMode>,
 );
 
+// Failsafe independente da sessão: se em 4s o splash ainda estiver na
+// tela (sessão lenta/servidor acordando), ele sai e o app mostra o
+// próprio carregamento — nunca fica preso sobre o conteúdo atrás dele.
+window.setTimeout(dismissSplash, 4000);
+
+// Limpeza de dados legados uma única vez — e nunca apagando o
+// lokal_user, que é a sessão salva da entrada offline.
 const removeLegacyOfflineData = async () => {
-  localStorage.removeItem("lokal_user");
-  sessionStorage.removeItem("lokal_user");
 
   if ("serviceWorker" in navigator) {
     try {
@@ -66,7 +72,7 @@ const removeLegacyOfflineData = async () => {
   }
 };
 
-removeLegacyOfflineData();
+runLegacyCleanupOnce(removeLegacyOfflineData).catch(() => {});
 
 // Service worker único: shell do app em cache (abre offline) + push.
 // Online, navegação é network-first, então versão nova entra normal.
