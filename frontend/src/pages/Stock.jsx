@@ -2,7 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "r
 import { useSearchParams } from "react-router-dom";
 import { api, formatBRL, formatDate } from "@/lib/api";
 import { toast } from "sonner";
-import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, Tag, MoreHorizontal, Minus, RotateCcw } from "lucide-react";
+import { Download, Upload, Printer, FileText, FileSpreadsheet, Search, Trash2, ExternalLink, Plus, ChevronRight, ChevronDown, Tag, MoreHorizontal, Minus, RotateCcw } from "lucide-react";
 import FilterMenu, { FilterSection } from "@/components/FilterMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +14,10 @@ import { getStockHistoryRows } from "@/lib/stockHistory";
 import { newIdempotencyKey } from "@/lib/idempotency";
 import { buildStockPrintHtml } from "@/lib/stockPrint";
 import { buildReconciliationHtml, buildReportHtml, buildShelfLabelsHtml } from "@/lib/reportPrint";
+import {
+  groupReconciliationRows, parseReconciliationDraft, reconciliationDivergences,
+  reconciliationDraftKey, reconciliationProgress, serializeReconciliationDraft,
+} from "@/lib/stockReconciliation";
 
 const KIND_STYLE = {
   ENTRADA: "bg-green-100 text-green-800", SAIDA: "bg-red-100 text-red-800", AVARIA: "bg-red-200 text-red-900",
@@ -86,6 +90,9 @@ export default function Stock() {
   const [reconciliationSearch, setReconciliationSearch] = useState("");
   const [countedQuantities, setCountedQuantities] = useState({});
   const [blindCount, setBlindCount] = useState(false);
+  const [openCategories, setOpenCategories] = useState(() => new Set());
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [showDivergences, setShowDivergences] = useState(false);
   const [loading, setLoading] = useState(true);
   const { run: withSubmitLock, isPending } = useSubmitLock();
   const movementKeyRef = useRef("");
@@ -153,6 +160,48 @@ export default function Stock() {
     const list = byCat ? allRows.filter((r) => r.cat === cat) : allRows;
     openPrint(byCat ? `Estoque · ${cat}` : "Estoque completo", list);
   };
+  const reconciliationDraftStorageKey = reconciliationDraftKey(user);
+  const clearReconciliationDraft = () => {
+    try { window.localStorage.removeItem(reconciliationDraftStorageKey); } catch { /* ignore */ }
+    setDraftRestored(false);
+  };
+  const openReconciliation = () => {
+    reconciliationKeyRef.current = "";
+    setReconciliationSearch("");
+    setShowDivergences(false);
+    let restored = null;
+    try { restored = parseReconciliationDraft(window.localStorage.getItem(reconciliationDraftStorageKey)); } catch { /* ignore */ }
+    if (restored) {
+      setCountedQuantities(restored.quantities);
+      setDraftRestored(true);
+      toast.info("Rascunho da conferência recuperado. Confira os valores antes de finalizar.");
+    } else {
+      setCountedQuantities({});
+      setDraftRestored(false);
+    }
+    setOpenCategories(new Set());
+    setReconciliationOpen(true);
+  };
+  const discardReconciliationDraft = () => {
+    if (!window.confirm("Descartar o rascunho da conferência? Todas as contagens preenchidas serão apagadas.")) return;
+    clearReconciliationDraft();
+    setCountedQuantities({});
+    reconciliationKeyRef.current = "";
+    toast.success("Rascunho da conferência descartado");
+  };
+  // Rascunho automático no aparelho: sobrevive a fechar o app, queda de
+  // internet e celular desligar. Só sai ao finalizar com sucesso ou descartar.
+  useEffect(() => {
+    if (!reconciliationOpen) return undefined;
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = serializeReconciliationDraft(countedQuantities);
+        if (raw) window.localStorage.setItem(reconciliationDraftStorageKey, raw);
+        else window.localStorage.removeItem(reconciliationDraftStorageKey);
+      } catch { /* sem localStorage, sem rascunho */ }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [reconciliationOpen, countedQuantities, reconciliationDraftStorageKey]);
   const printReconciliationSheet = () => {
     const printWindow = window.open("", "_blank");
     if (!printWindow) return toast.error("Permita pop-ups para imprimir a conferência");
@@ -181,6 +230,7 @@ export default function Stock() {
       toast.error(error.response?.data?.detail || "Não foi possível aplicar a conferência do estoque");
       if (error.response?.status === 409) {
         reconciliationKeyRef.current = "";
+        clearReconciliationDraft();
         setCountedQuantities({});
         try {
           await load();
@@ -193,6 +243,7 @@ export default function Stock() {
 
     toast.success(updated ? `${updated} quantidade(s) corrigida(s) no estoque` : "As quantidades informadas já estavam corretas");
     reconciliationKeyRef.current = "";
+    clearReconciliationDraft();
     setCountedQuantities({});
     setReconciliationOpen(false);
     try {
@@ -201,10 +252,15 @@ export default function Stock() {
       toast.error("A conferência foi aplicada, mas não foi possível atualizar os dados da tela.");
     }
   });
-  const reconciliationRows = allRows.filter((row) => (
-    !reconciliationSearch
-    || `${row.name} ${row.sku} ${row.size}`.toLocaleLowerCase().includes(reconciliationSearch.trim().toLocaleLowerCase())
-  ));
+  const reconciliationGroups = groupReconciliationRows(allRows, countedQuantities, reconciliationSearch);
+  const reconciliationTotals = reconciliationProgress(allRows, countedQuantities);
+  const divergences = reconciliationDivergences(allRows, countedQuantities);
+  const divergentRows = divergences.filter((row) => row.invalid || row.diff !== 0);
+  const toggleCategory = (name) => setOpenCategories((current) => {
+    const next = new Set(current);
+    if (next.has(name)) next.delete(name); else next.add(name);
+    return next;
+  });
   const exportExcel = () => {
     const head = ["SKU", "Produto", "Categoria", "Tamanho", "Qtd", "Custo", "Venda", "Local"];
     const csv = [head, ...rows.map((r) => [r.sku, r.name, r.cat, r.size, r.stock, r.cost, r.price, r.shelf || ""])]
@@ -385,7 +441,7 @@ export default function Stock() {
       </div>
 
       <div className="lm-toolbar">
-        <button className="lm-btn lm-btn-outline" onClick={() => { reconciliationKeyRef.current = ""; setCountedQuantities({}); setReconciliationSearch(""); setReconciliationOpen(true); }} data-testid="btn-stock-reconciliation"><FileText size={15} />Conferência de estoque</button>
+        <button className="lm-btn lm-btn-outline" onClick={openReconciliation} data-testid="btn-stock-reconciliation"><FileText size={15} />Conferência de estoque</button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className="lm-btn lm-btn-outline" data-testid="stock-more-actions"><MoreHorizontal size={15} />Mais ações</button>
@@ -925,47 +981,116 @@ export default function Stock() {
               <Printer size={15} />Imprimir folha de contagem
             </button>
           </div>
-          <div className="max-h-[55vh] overflow-auto rounded border">
-            <table className="lm-table">
-              <thead className="sticky top-0">
-                <tr><th>Produto</th><th>Tamanho</th><th>Quantidade atual</th><th>Contagem</th></tr>
-              </thead>
-              <tbody>
-                {reconciliationRows.map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.name}</td>
-                    <td>{row.size}</td>
-                    <td>{row.stock}</td>
-                    <td>
-                      <input
-                        className="lm-input !w-32"
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputMode="numeric"
-                        value={countedQuantities[row.id] ?? ""}
-                        onChange={(event) => { reconciliationKeyRef.current = ""; setCountedQuantities((current) => ({ ...current, [row.id]: event.target.value })); }}
-                        aria-label={`Contagem de ${row.name}, tamanho ${row.size}`}
-                        data-testid={`stock-count-${row.id}`}
-                      />
-                    </td>
-                  </tr>
-                ))}
-                {reconciliationRows.length === 0 && <tr><td colSpan={4} className="py-6 text-center text-neutral-500">Nenhum tamanho encontrado.</td></tr>}
-              </tbody>
-            </table>
+          {draftRestored && (
+            <p className="border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900" role="status" data-testid="reconciliation-draft-restored">
+              Rascunho recuperado deste aparelho. Confira os valores antes de finalizar ou descarte para começar do zero.
+            </p>
+          )}
+          <p className="text-sm text-neutral-600" aria-live="polite" data-testid="reconciliation-progress">
+            {reconciliationTotals.counted} de {reconciliationTotals.total} tamanho(s) conferido(s). O preenchimento é salvo automaticamente neste aparelho.
+          </p>
+          <div className="max-h-[55vh] space-y-2 overflow-auto pr-1">
+            {reconciliationGroups.map((group) => {
+              const expanded = Boolean(reconciliationSearch.trim()) || openCategories.has(group.name);
+              return (
+                <section key={group.name} className="rounded border" data-testid={`reconciliation-category-${group.name}`}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-semibold"
+                    onClick={() => toggleCategory(group.name)}
+                    aria-expanded={expanded}
+                  >
+                    <span className="flex items-center gap-1">
+                      {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                      {group.name}
+                    </span>
+                    <span className="text-xs font-normal text-neutral-500">{group.counted}/{group.total} conferido(s)</span>
+                  </button>
+                  {expanded && group.subcategories.map((sub) => (
+                    <div key={sub.name || "geral"}>
+                      {sub.name && (
+                        <p className="bg-neutral-50 px-3 py-1 text-xs font-semibold text-neutral-600">
+                          {sub.name} · {sub.counted}/{sub.total}
+                        </p>
+                      )}
+                      <table className="lm-table">
+                        <thead>
+                          <tr><th>Produto</th><th>Tamanho</th>{!blindCount && <th>Quantidade atual</th>}<th>Contagem</th></tr>
+                        </thead>
+                        <tbody>
+                          {sub.rows.map((row) => (
+                            <tr key={row.id}>
+                              <td>{row.name}</td>
+                              <td>{row.size}</td>
+                              {!blindCount && <td>{row.stock}</td>}
+                              <td>
+                                <input
+                                  className="lm-input !w-28"
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  inputMode="numeric"
+                                  value={countedQuantities[row.id] ?? ""}
+                                  onChange={(event) => { reconciliationKeyRef.current = ""; setCountedQuantities((current) => ({ ...current, [row.id]: event.target.value })); }}
+                                  aria-label={`Contagem de ${row.name}, tamanho ${row.size}`}
+                                  data-testid={`stock-count-${row.id}`}
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </section>
+              );
+            })}
+            {reconciliationGroups.length === 0 && <p className="py-6 text-center text-neutral-500">Nenhum tamanho encontrado.</p>}
           </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="lm-btn lm-btn-outline" onClick={() => setReconciliationOpen(false)}>Cancelar</button>
-            <button
-              type="button"
-              className="lm-btn lm-btn-olive"
-              onClick={submitReconciliation}
-              disabled={isPending("stock-reconciliation")}
-              data-testid="btn-submit-stock-reconciliation"
-            >
-              {isPending("stock-reconciliation") ? "Aplicando..." : "Finalizar e corrigir estoque"}
+          {showDivergences && (
+            <div className="max-h-[30vh] overflow-auto rounded border border-amber-300 bg-amber-50 p-3" data-testid="reconciliation-divergences">
+              <p className="mb-2 text-sm font-semibold">
+                Divergências sistema × contado: {divergentRows.length} de {divergences.length} conferido(s)
+              </p>
+              {divergentRows.length === 0
+                ? <p className="text-sm">Nenhuma divergência: tudo que foi conferido bate com o sistema.</p>
+                : (
+                  <ul className="space-y-1 text-sm">
+                    {divergentRows.map((row) => (
+                      <li key={row.id}>
+                        {row.name} · {row.size}: sistema {row.stock} → contado {row.invalid ? "inválido" : row.counted}
+                        {!row.invalid && ` (${row.diff > 0 ? "+" : ""}${row.diff})`}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              <p className="mt-2 text-xs text-neutral-600">Itens em branco não serão alterados. Confira antes de finalizar.</p>
+            </div>
+          )}
+          <div className="flex flex-wrap justify-between gap-2">
+            <button type="button" className="lm-btn lm-btn-outline text-red-700" onClick={discardReconciliationDraft} data-testid="btn-discard-reconciliation-draft">
+              <Trash2 size={15} />Descartar rascunho
             </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="lm-btn lm-btn-outline" onClick={() => setReconciliationOpen(false)}>Fechar (rascunho fica salvo)</button>
+              <button
+                type="button"
+                className="lm-btn lm-btn-dark"
+                onClick={() => setShowDivergences((current) => !current)}
+                data-testid="btn-reconciliation-divergences"
+              >
+                {showDivergences ? "Ocultar divergências" : `Ver divergências (${divergentRows.length})`}
+              </button>
+              <button
+                type="button"
+                className="lm-btn lm-btn-olive"
+                onClick={submitReconciliation}
+                disabled={isPending("stock-reconciliation")}
+                data-testid="btn-submit-stock-reconciliation"
+              >
+                {isPending("stock-reconciliation") ? "Aplicando..." : "Finalizar e corrigir estoque"}
+              </button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
