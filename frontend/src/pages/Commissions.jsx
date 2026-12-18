@@ -11,6 +11,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { getCurrentMonth, inPeriod, periodLabel } from "@/lib/commissionPeriod";
 import { buildCommissionReportRows, summarizeCommissionReport } from "@/pages/commissionReport";
 import useSubmitLock from "@/hooks/useSubmitLock";
+import { buildReportHtml, summarizeBy, sumValues } from "@/lib/reportPrint";
 
 const PERIODS = [["hoje", "Hoje"], ["semana", "Semana"], ["mes", "Mês"], ["todos", "Todos"]];
 const EMPTY_VENDOR = {
@@ -187,68 +188,75 @@ export default function Commissions() {
   const printReport = () => {
     const w = window.open("", "_blank");
     if (!w) return toast.error("Permita pop-ups para imprimir o relatório");
-    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    })[character]);
     const reportPeriod = periodLabel(period, selectedMonth);
-    const indicatorRows = [
-      ["Pedidos analisados", commissionReportSummary.ordersAnalyzed],
-      ["Unidades vendidas", commissionReportSummary.soldUnits],
-      ["Meias excluídas", commissionReportSummary.excludedSockUnits],
-      ["Unidades elegíveis", commissionReportSummary.eligibleUnits],
-      ["Unidades devolvidas descontadas", commissionReportSummary.discountedReturnUnits],
-      ["Pedidos sem comissão", commissionReportSummary.zeroCommissionOrders],
-      ["Unidades comissionáveis", commissionReportSummary.commissionableUnits],
-      ["Total de comissões", formatBRL(commissionReportSummary.commissionTotal)],
-    ];
-    const detailRows = commissionReportRows.map(({
-      commission,
-      order,
-      soldUnits,
-      excludedSockUnits,
-      eligibleUnits,
-      discountedReturnUnits,
-      commissionableUnits,
-    }) => [
-      commission.order_number,
-      formatDateShort(commission.created_at),
-      commission.vendor_name || "",
-      order?.customer_name || "",
-      soldUnits,
-      excludedSockUnits,
-      eligibleUnits,
-      discountedReturnUnits,
-      commissionableUnits,
-      formatBRL(commission.amount),
-      commission.paid ? "PAGA" : "PENDENTE",
-    ]);
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Relatório de Comissões</title>
-      <style>
-        @page{size:A4 landscape;margin:12mm}
-        body{font-family:Arial,sans-serif;color:#222;font-size:10px}
-        h1{color:#4B5320;font-size:19px;margin:0 0 5px}
-        h2{color:#4B5320;font-size:14px;margin:18px 0 7px}
-        .meta{font-size:11px;margin-bottom:12px}
-        .summary{width:auto;margin:8px 0 16px}
-        table{width:100%;border-collapse:collapse}
-        th{background:#263653;color:#fff}
-        th,td{border:1px solid #999;padding:5px;text-align:left}
-        thead{display:table-header-group}
-        tr{break-inside:avoid}
-        .amount{text-align:right;white-space:nowrap}
-        .note{font-size:9px;color:#555;margin:5px 0 8px}
-      </style></head><body>
-      <h1>LOKAL MILITAR — Relatório de Comissões</h1>
-      <div class="meta">Vendedor: <strong>${escapeHtml(vendor === "ALL" ? "Todos" : vendor)}</strong> · Período: <strong>${escapeHtml(reportPeriod)}</strong></div>
-      <table class="summary"><tbody>${indicatorRows.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>
-      <h2>Detalhamento por pedido</h2>
-      <div class="note">Meias identificadas pelo nome do produto são excluídas das unidades elegíveis. Devoluções são descontadas quando há movimentação de entrada vinculada ao pedido.</div>
-      <table><thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Vendidas</th><th>Meias</th><th>Elegíveis</th><th>Devolvidas</th><th>Comissionáveis</th><th>Comissão</th><th>Situação</th></tr></thead>
-      <tbody>${detailRows.map((row) => `<tr>${row.map((value, index) => `<td${index === 9 ? ' class="amount"' : ""}>${escapeHtml(value)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="11">Nenhuma comissão encontrada neste período.</td></tr>'}</tbody></table>
-      <h2>Movimentações de estoque vinculadas a pedidos</h2>
-      <table><thead><tr><th>Pedido</th><th>Data</th><th>Vendedor</th><th>Cliente</th><th>Produto</th><th>Tamanho</th><th>Movimento</th><th>Quantidade</th><th>Tipo</th><th>Motivo</th></tr></thead>
-      <tbody>${movementRows.map((r) => `<tr>${r.map((value) => `<td>${escapeHtml(value)}</td>`).join("")}</tr>`).join("") || '<tr><td colspan="10">Nenhuma movimentação vinculada.</td></tr>'}</tbody></table>
-      <script>window.onload=()=>window.print()</script></body></html>`);
+    const paidTotal = sumValues(shown.filter((r) => r.paid), (r) => r.amount);
+    const pendingTotal = sumValues(shown.filter((r) => !r.paid), (r) => r.amount);
+    const byVendor = summarizeBy(shown, (r) => r.vendor_name, (r) => r.amount);
+    w.document.write(buildReportHtml({
+      title: "Relatório de comissões",
+      subtitle: `Vendedor: ${vendor === "ALL" ? "Todos" : vendor} · Período: ${reportPeriod}`,
+      landscape: true,
+      cards: [
+        { label: "total de comissões", value: formatBRL(commissionReportSummary.commissionTotal) },
+        { label: "pago", value: formatBRL(paidTotal) },
+        { label: "pendente", value: formatBRL(pendingTotal) },
+        { label: "pedidos analisados", value: commissionReportSummary.ordersAnalyzed },
+      ],
+      sections: [
+        {
+          title: "Resumo do período",
+          headers: ["Indicador", "Quantidade"],
+          aligns: ["left", "right"],
+          rows: [
+            ["Unidades vendidas", commissionReportSummary.soldUnits],
+            ["Meias excluídas", commissionReportSummary.excludedSockUnits],
+            ["Unidades elegíveis", commissionReportSummary.eligibleUnits],
+            ["Unidades devolvidas descontadas", commissionReportSummary.discountedReturnUnits],
+            ["Pedidos sem comissão", commissionReportSummary.zeroCommissionOrders],
+            ["Unidades comissionáveis", commissionReportSummary.commissionableUnits],
+          ],
+        },
+        {
+          title: "Subtotal por vendedor",
+          headers: ["Vendedor", "Pedidos", "Pago", "Pendente", "Total"],
+          aligns: ["left", "center", "right", "right", "right"],
+          rows: byVendor.groups.map((group) => [
+            group.label,
+            group.count,
+            formatBRL(sumValues(shown.filter((r) => (r.vendor_name || "Sem identificação") === group.label && r.paid), (r) => r.amount)),
+            formatBRL(sumValues(shown.filter((r) => (r.vendor_name || "Sem identificação") === group.label && !r.paid), (r) => r.amount)),
+            formatBRL(group.total),
+          ]),
+          footerRows: [["Total", shown.length, formatBRL(paidTotal), formatBRL(pendingTotal), formatBRL(byVendor.total)]],
+          empty: "Nenhuma comissão encontrada neste período.",
+        },
+        {
+          title: "Detalhamento por pedido",
+          note: "Meias identificadas pelo nome do produto são excluídas das unidades elegíveis. Devoluções são descontadas quando há movimentação de entrada vinculada ao pedido.",
+          headers: ["Pedido", "Data", "Vendedor", "Cliente", "Vendidas", "Meias", "Elegíveis", "Devolvidas", "Comissionáveis", "Comissão", "Situação"],
+          aligns: ["center", "center", "left", "left", "center", "center", "center", "center", "center", "right", "center"],
+          rows: commissionReportRows.map((row) => [
+            row.commission.order_number,
+            formatDateShort(row.commission.created_at),
+            row.commission.vendor_name || "—",
+            row.order?.customer_name || "—",
+            row.soldUnits, row.excludedSockUnits, row.eligibleUnits,
+            row.discountedReturnUnits, row.commissionableUnits,
+            formatBRL(row.commission.amount),
+            row.commission.paid ? "PAGA" : "PENDENTE",
+          ]),
+          footerRows: [["", "", "", "Total", "", "", "", "", "", formatBRL(commissionReportSummary.commissionTotal), ""]],
+          empty: "Nenhuma comissão encontrada neste período.",
+        },
+        {
+          title: "Movimentações de estoque vinculadas a pedidos",
+          headers: ["Pedido", "Data", "Vendedor", "Cliente", "Produto", "Tamanho", "Movimento", "Quantidade", "Tipo", "Motivo"],
+          aligns: ["center", "center", "left", "left", "left", "center", "center", "center", "left", "left"],
+          rows: movementRows,
+          empty: "Nenhuma movimentação vinculada.",
+        },
+      ],
+    }));
     w.document.close();
   };
 

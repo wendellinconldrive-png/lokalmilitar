@@ -11,6 +11,7 @@ import {
   summarizePayments,
   summarizePaymentsByType,
 } from "@/pages/expensePayments";
+import { buildReportHtml } from "@/lib/reportPrint";
 
 const TYPE_LABELS = {
   INSUMO: "Insumo",
@@ -204,7 +205,7 @@ export default function ExpensePayments() {
 
   const exportCsv = () => {
     const table = [
-      ["Data", "Categoria", "Descrição", "Fornecedor/Vendedor/Veículo", "Detalhes", "Diária", "Valor", "Situação"],
+      ["Data", "Categoria", "Descrição", "Fornecedor/Vendedor/Veículo", "Detalhes", "Diária (incluída no valor)", "Valor", "Situação"],
       ...visibleRows.map((row) => [
         formatDateShort(row.date),
         TYPE_LABELS[row.type] || row.type,
@@ -238,67 +239,48 @@ export default function ExpensePayments() {
     }
     const printGroups = groupPaymentsByTypeAndStatus(printRows, TYPE_LABELS);
     const printTotals = summarizePayments(printRows);
-    const rowsHtml = printGroups.map((group) => `
-      <tr class="category-group"><th colspan="8">${escapeHtml(group.label)} — Total: ${escapeHtml(formatBRL(group.total))}</th></tr>
-      ${group.statuses.map((status) => `
-        <tr class="status-group">
-          <td colspan="5">${escapeHtml(status.label)} (${status.rows.length} lançamento(s))</td>
-          <td class="amount">${escapeHtml(formatBRL(status.rows.reduce((sum, row) => sum + Number(row.daily_allowance || 0), 0)))}</td>
-          <td class="amount">${escapeHtml(formatBRL(status.total))}</td>
-          <td></td>
-        </tr>
-        ${status.rows.map((row) => `<tr>
-          <td>${escapeHtml(formatDateShort(row.date))}</td>
-          <td>${escapeHtml(group.label)}</td>
-          <td>${escapeHtml(row.description)}</td>
-          <td>${escapeHtml(supplierById[row.third_party] || row.third_party)}</td>
-          <td>${escapeHtml(row.details)}</td>
-          <td class="amount">${escapeHtml(formatBRL(row.daily_allowance || 0))}</td>
-          <td class="amount">${escapeHtml(formatBRL(row.amount))}</td>
-          <td>${row.paid ? "PAGO" : "PENDENTE"}</td>
-        </tr>`).join("")}
-      `).join("")}
-    `).join("");
     const categoryTotals = summarizePaymentsByType(printRows, TYPE_LABELS);
-    const categoryRowsHtml = categoryTotals.map(({ label, total }) => `<tr>
-      <td>${escapeHtml(label)}</td>
-      <td class="amount">${escapeHtml(formatBRL(total))}</td>
-    </tr>`).join("");
-    printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Gastos e pagamentos</title>
-      <style>
-        @page{size:A4 landscape;margin:12mm}
-        body{font:11px Arial,sans-serif;color:#222}
-        h1{font-size:19px;color:#354017;margin:0 0 6px}
-        .meta{margin-bottom:16px}
-        .summary{display:flex;gap:12px;margin:12px 0}
-        .summary div{border:1px solid #999;padding:8px;min-width:150px}
-        .category-summary{width:auto;margin:0 0 16px}
-        .category-summary th{background:#e8e2d5;color:#222}
-        .category-group th{background:#354017}
-        .status-group td{background:#e8e2d5;font-weight:bold}
-        table{width:100%;border-collapse:collapse}
-        th,td{border:1px solid #aaa;padding:6px;text-align:left}
-        th{background:#263653;color:#fff}
-        .amount{text-align:right;white-space:nowrap}
-        tr{break-inside:avoid}
-        thead{display:table-header-group}
-      </style></head><body>
-      <h1>LOKAL MILITAR — Gastos e pagamentos</h1>
-      <div class="meta">Gerado em ${escapeHtml(new Date().toLocaleString("pt-BR"))} · Filtros: ${escapeHtml(activeCategoryFilters.join(" · ") || "Todas as categorias, situações e meses")}</div>
-      <div class="summary">
-        <div>Total: <strong>${escapeHtml(formatBRL(printTotals.total))}</strong></div>
-        <div>Pago: <strong>${escapeHtml(formatBRL(printTotals.paid))}</strong></div>
-        <div>Pendente: <strong>${escapeHtml(formatBRL(printTotals.pending))}</strong></div>
-      </div>
-      <table class="category-summary">
-        <thead><tr><th colspan="2">Totais por categoria</th></tr></thead>
-        <tbody>${categoryRowsHtml}</tbody>
-      </table>
-      <table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Fornecedor/Vendedor/Veículo</th><th>Detalhes</th><th>Diária</th><th>Valor</th><th>Situação</th></tr></thead>
-      <tbody>${rowsHtml || '<tr><td colspan="8">Nenhum gasto encontrado.</td></tr>'}</tbody></table>
-      </body></html>`);
+    printWindow.document.write(buildReportHtml({
+      title: "Gastos e pagamentos",
+      subtitle: `Filtros: ${activeCategoryFilters.join(" · ") || "Todas as categorias, situações e meses"} · A diária já está incluída no valor de cada lançamento.`,
+      landscape: true,
+      cards: [
+        { label: "total", value: formatBRL(printTotals.total) },
+        { label: "pago", value: formatBRL(printTotals.paid) },
+        { label: "pendente", value: formatBRL(printTotals.pending) },
+        { label: "lançamentos", value: printRows.length },
+      ],
+      sections: [
+        {
+          title: "Totais por categoria",
+          headers: ["Categoria", "Total"],
+          aligns: ["left", "right"],
+          rows: categoryTotals.map(({ label, total }) => [label, formatBRL(total)]),
+          footerRows: [["Total geral", formatBRL(printTotals.total)]],
+        },
+        ...printGroups.flatMap((group) => group.statuses.map((status) => ({
+          title: `${group.label} — ${status.label}`,
+          titleNote: `${status.rows.length} lançamento(s) · ${formatBRL(status.total)}`,
+          headers: ["Data", "Descrição", "Fornecedor/Vendedor/Veículo", "Detalhes", "Diária (incluída no valor)", "Valor", "Situação"],
+          aligns: ["center", "left", "left", "left", "right", "right", "center"],
+          rows: status.rows.map((row) => [
+            formatDateShort(row.date),
+            row.description,
+            supplierById[row.third_party] || row.third_party,
+            row.details,
+            formatBRL(row.daily_allowance || 0),
+            formatBRL(row.amount),
+            row.paid ? "PAGO" : "PENDENTE",
+          ]),
+          footerRows: [[
+            "", "", "", "Subtotal",
+            formatBRL(status.rows.reduce((sum, row) => sum + Number(row.daily_allowance || 0), 0)),
+            formatBRL(status.total), "",
+          ]],
+        }))),
+      ],
+    }));
     printWindow.document.close();
-    printWindow.setTimeout(() => printWindow.print(), 250);
   };
 
   if (user?.role !== "admin") {
@@ -461,7 +443,7 @@ export default function ExpensePayments() {
                 data-testid="payments-select-all"
               /></th>
               <th>Data</th><th>Categoria</th><th>Descrição</th><th>Fornecedor / vendedor / veículo</th>
-              <th>Detalhes</th><th>Diária</th><th>Valor total</th><th>Situação</th>
+              <th>Detalhes</th><th>Diária (incluída no valor)</th><th>Valor total</th><th>Situação</th>
             </tr>
           </thead>
           <tbody>

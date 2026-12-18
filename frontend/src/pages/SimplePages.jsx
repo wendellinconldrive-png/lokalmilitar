@@ -7,6 +7,7 @@ import { Printer } from "lucide-react";
 import useSubmitLock from "@/hooks/useSubmitLock";
 import CustomerAddressFields from "@/components/CustomerAddressFields";
 import { formatCustomerPhone } from "@/lib/customerFields";
+import { buildReportHtml, summarizeBy, sumValues } from "@/lib/reportPrint";
 
 const sumBox = (label, value) => (
   <div className="lokal-panel p-3 mt-3 text-right font-mono text-sm" data-testid="total-box">{label}: <b>{value}</b></div>
@@ -72,29 +73,29 @@ export function Suppliers() {
 
 const total = (rows, fn) => formatBRL(rows.reduce((s, r) => s + fn(r), 0));
 const FUEL_TYPES = ["Gasolina", "Etanol", "Diesel", "GNV"];
-const escapeReportHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-}[character]));
-const printRecordsReport = ({ title, filterLabel, rows, columns }) => {
+const printRecordsReport = ({ title, filterLabel, rows, columns, cards = [], extraSections = [], footerRows = [] }) => {
   const printWindow = window.open("", "_blank");
   if (!printWindow) {
     toast.error("Permita pop-ups para imprimir o relatório");
     return;
   }
-  const reportRows = rows.map((row) => `
-    <tr>${columns.map((column) => {
-      const value = column.value(row);
-      return `<td>${escapeReportHtml(value ?? "—")}</td>`;
-    }).join("")}</tr>`);
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeReportHtml(title)}</title>
-    <style>body{font:12px Arial,sans-serif;padding:24px;color:#222}h1{color:#354017;font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #aaa;padding:7px;text-align:left}th{background:#eee}.summary{margin-top:16px;font-weight:bold}@media print{body{padding:0}}</style>
-    </head><body><h1>LOKAL MILITAR — ${escapeReportHtml(title)}</h1>
-    <p>Filtro: ${escapeReportHtml(filterLabel)} · Gerado em ${escapeReportHtml(new Date().toLocaleString("pt-BR"))}</p>
-    <table><thead><tr>${columns.map((column) => `<th>${escapeReportHtml(column.label)}</th>`).join("")}</tr></thead>
-    <tbody>${reportRows.length ? reportRows.join("") : `<tr><td colspan="${columns.length}" style="text-align:center">Nenhum registro encontrado.</td></tr>`}</tbody></table>
-    <div class="summary">${rows.length} registro(s)</div></body></html>`);
+  printWindow.document.write(buildReportHtml({
+    title,
+    subtitle: `Filtro: ${filterLabel}`,
+    landscape: columns.length > 6,
+    cards: cards.length ? cards : [{ label: "registros", value: rows.length }],
+    sections: [
+      ...extraSections,
+      {
+        headers: columns.map((column) => column.label),
+        aligns: columns.map((column) => column.align || "left"),
+        rows: rows.map((row) => columns.map((column) => column.value(row) ?? "—")),
+        footerRows,
+        empty: "Nenhum registro encontrado.",
+      },
+    ],
+  }));
   printWindow.document.close();
-  printWindow.setTimeout(() => printWindow.print(), 300);
 };
 const getTravelPeriodRange = (type, value) => {
   if (type === "week") {
@@ -204,87 +205,77 @@ const printTripReport = (trip) => {
       ? [{ destination_type: trip.destination_type, destination_id: trip.destination_id }]
       : [];
   const date = String(trip.date || "").slice(0, 10).split("-").reverse().join("/") || "—";
-  const totalCost = Number(trip.fuel_cost || 0) + Number(trip.toll_cost || 0)
-    + Number(trip.daily_allowance || 0) + Number(trip.amount || 0);
-  const detailRows = [
-    ["Código do percurso", trip.id],
-    ["Data", date],
-    ["Objetivo / destino", trip.description],
-    ["Rota", trip.route],
-    ["Veículo", trip.vehicle_name],
-    ["Código do veículo", trip.vehicle_id],
-    ["Quilometragem percorrida", `${Number(trip.km || 0).toLocaleString("pt-BR")} km`],
-    ["KM no painel", trip.odometer_km == null ? "—" : `${Number(trip.odometer_km).toLocaleString("pt-BR")} km`],
-    ["Data do fechamento diário", trip.day_close_date],
-    ["Combustível principal", trip.fuel_type],
-    ["Consumo médio", trip.avg_consumption == null ? "—" : `${trip.avg_consumption} km/${trip.fuel_type === "GNV" ? "m³" : "L"}`],
-    ["Preço por unidade", formatBRL(trip.fuel_price_per_unit ?? trip.fuel_price_per_liter)],
-    ["Quantidade abastecida", formatTripFuelQuantities(trip)],
-    ["Consumo estimado", `${Number(trip.estimated_fuel_quantity ?? trip.estimated_fuel_liters ?? 0)} ${trip.fuel_quantity_unit || (trip.fuel_type === "GNV" ? "m³" : "L")}`],
-    ["Combustível consumido estimado", Object.entries(trip.fuel_consumption_by_type || {})
-      .map(([fuel, value]) => `${fuel}: ${value.quantity} ${value.unit} (${value.distance_km} km)`).join(" · ") || "—"],
-    ["Gasto com combustível", formatBRL(trip.fuel_cost)],
-    ["Total de pedágios", formatBRL(trip.toll_cost)],
-    ["Diária", formatBRL(trip.daily_allowance)],
-    ["Outros gastos", formatBRL(trip.amount)],
-    ["Total do percurso", formatBRL(totalCost)],
-    ...(trip.created_at ? [["Registro criado em", trip.created_at]] : []),
-  ];
-  const renderTable = (headers, rows, emptyMessage) => `
-    <table><thead><tr>${headers.map((header) => `<th>${escapeReportHtml(header)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.length
-      ? rows.map((row) => `<tr>${row.map((value) => `<td>${escapeReportHtml(value ?? "—")}</td>`).join("")}</tr>`).join("")
-      : `<tr><td colspan="${headers.length}" class="empty">${escapeReportHtml(emptyMessage)}</td></tr>`}</tbody></table>`;
-  const destinationRows = destinations.map((destination, index) => [
-    index + 1,
-    destination.destination_type === "fornecedor" ? "Fornecedor" : "Cliente",
-    destination.name,
-    destination.address,
-    destination.destination_id,
-    destination.distance_km == null ? "—" : `${Number(destination.distance_km).toLocaleString("pt-BR")} km`,
-  ]);
-  const fuelingRows = (trip.fuelings || []).map((fueling) => [
-    fueling.fuel_type || trip.fuel_type,
-    formatBRL(fueling.amount),
-    formatBRL(fueling.price_per_unit ?? fueling.price_per_liter),
-    fueling.quantity == null ? "—" : `${fueling.quantity} ${fueling.unit || (fueling.fuel_type === "GNV" ? "m³" : "L")}`,
-    fueling.liters == null ? "—" : `${fueling.liters} L`,
-  ]);
-  const tollRows = (trip.tolls || []).map((toll) => [toll.description, formatBRL(toll.amount)]);
-  const quantityRows = tripFuelBreakdown(trip).map((item) => [
-    item.fuel, item.quantity, item.unit, formatBRL(item.amount),
-  ]);
-  const consumptionRows = Object.entries(trip.fuel_consumption_by_type || {}).map(([fuel, value]) => [
-    fuel, value.quantity, value.unit, `${value.distance_km} km`,
-  ]);
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8">
-    <title>Relatório do percurso · ${escapeReportHtml(trip.description || trip.id)}</title>
-    <style>
-      body{font:12px Arial,sans-serif;padding:24px;color:#222}h1{color:#354017;font-size:20px;margin-bottom:4px}
-      h2{color:#354017;font-size:15px;margin:22px 0 8px}p{margin:4px 0 14px}
-      table{width:100%;border-collapse:collapse;margin:8px 0 16px;page-break-inside:auto}
-      tr{page-break-inside:avoid}th,td{border:1px solid #aaa;padding:7px;text-align:left;vertical-align:top}
-      th{background:#eee}.empty{text-align:center;color:#666}.summary{font-weight:bold;background:#f2f2ed}
-      @media print{body{padding:0}}
-    </style></head><body>
-    <h1>LOKAL MILITAR — Relatório individual do percurso</h1>
-    <p>Emitido em ${escapeReportHtml(new Date().toLocaleString("pt-BR"))}</p>
-    <h2>Dados do percurso</h2>
-    ${renderTable(["Informação", "Dado registrado"], detailRows, "Nenhum dado registrado.")}
-    <h2>Destinos</h2>
-    ${renderTable(["Ordem", "Tipo", "Nome", "Endereço", "Código do destino", "Distância cadastrada"], destinationRows, "Nenhum destino informado.")}
-    <h2>Abastecimentos</h2>
-    ${renderTable(["Combustível", "Valor gasto", "Preço por unidade", "Quantidade", "Litros"], fuelingRows, "Nenhum abastecimento detalhado.")}
-    <h2>Quantidades por combustível</h2>
-    ${renderTable(["Combustível", "Quantidade", "Unidade", "Valor gasto"], quantityRows, "Nenhuma quantidade discriminada por combustível.")}
-    <h2>Consumo estimado por combustível</h2>
-    ${renderTable(["Combustível", "Quantidade consumida", "Unidade", "Distância coberta"], consumptionRows, "Não foi possível estimar o consumo por combustível.")}
-    <h2>Pedágios</h2>
-    ${renderTable(["Praça / observação", "Valor"], tollRows, "Nenhum pedágio informado.")}
-    <table><tbody><tr class="summary"><th>Total de despesas do percurso</th><td>${escapeReportHtml(formatBRL(totalCost))}</td></tr></tbody></table>
-    </body></html>`);
+  const totalCost = sumValues([trip], (item) => (
+    Number(item.fuel_cost || 0) + Number(item.toll_cost || 0)
+    + Number(item.daily_allowance || 0) + Number(item.amount || 0)
+  ));
+  printWindow.document.write(buildReportHtml({
+    title: "Relatório do percurso",
+    subtitle: `${trip.description || "Percurso"} · ${date}${trip.vehicle_name ? ` · ${trip.vehicle_name}` : ""}${trip.route ? ` · ${trip.route}` : ""}`,
+    cards: [
+      { label: "total do percurso", value: formatBRL(totalCost) },
+      { label: "quilometragem", value: `${Number(trip.km || 0).toLocaleString("pt-BR")} km` },
+      { label: "combustível", value: formatBRL(trip.fuel_cost) },
+      { label: "pedágios + diária + outros", value: formatBRL(Number(trip.toll_cost || 0) + Number(trip.daily_allowance || 0) + Number(trip.amount || 0)) },
+    ],
+    sections: [
+      {
+        title: "Resumo de gastos",
+        headers: ["Item", "Valor"],
+        aligns: ["left", "right"],
+        rows: [
+          ...tripFuelBreakdown(trip).map((item) => [
+            `Combustível — ${item.fuel}: ${item.quantity} ${item.unit}`,
+            formatBRL(item.amount),
+          ]),
+          ...(tripFuelBreakdown(trip).length ? [] : [["Combustível", formatBRL(trip.fuel_cost)]]),
+          ["Pedágios", formatBRL(trip.toll_cost)],
+          ["Diária", formatBRL(trip.daily_allowance)],
+          ["Outros gastos", formatBRL(trip.amount)],
+        ],
+        footerRows: [["Total do percurso", formatBRL(totalCost)]],
+      },
+      {
+        title: "Destinos",
+        headers: ["Ordem", "Tipo", "Nome", "Endereço", "Distância cadastrada"],
+        aligns: ["center", "center", "left", "left", "right"],
+        rows: destinations.map((destination, index) => [
+          index + 1,
+          destination.destination_type === "fornecedor" ? "Fornecedor" : "Cliente",
+          destination.name || "—",
+          destination.address || "—",
+          destination.distance_km == null ? "—" : `${Number(destination.distance_km).toLocaleString("pt-BR")} km`,
+        ]),
+        empty: "Nenhum destino informado.",
+      },
+      {
+        title: "Abastecimentos",
+        headers: ["Combustível", "Quantidade", "Preço por unidade", "Valor gasto"],
+        aligns: ["left", "center", "right", "right"],
+        rows: (trip.fuelings || []).map((fueling) => [
+          fueling.fuel_type || trip.fuel_type,
+          fueling.quantity == null ? "—" : `${fueling.quantity} ${fueling.unit || (fueling.fuel_type === "GNV" ? "m³" : "L")}`,
+          formatBRL(fueling.price_per_unit ?? fueling.price_per_liter),
+          formatBRL(fueling.amount),
+        ]),
+        footerRows: (trip.fuelings || []).length
+          ? [["", "", "Total abastecido", formatBRL(sumValues(trip.fuelings, (fueling) => fueling.amount))]]
+          : [],
+        empty: "Nenhum abastecimento detalhado.",
+      },
+      {
+        title: "Pedágios",
+        headers: ["Praça / observação", "Valor"],
+        aligns: ["left", "right"],
+        rows: (trip.tolls || []).map((toll) => [toll.description, formatBRL(toll.amount)]),
+        footerRows: (trip.tolls || []).length
+          ? [["Total de pedágios", formatBRL(sumValues(trip.tolls, (toll) => toll.amount))]]
+          : [],
+        empty: "Nenhum pedágio informado.",
+      },
+    ],
+  }));
   printWindow.document.close();
-  printWindow.setTimeout(() => printWindow.print(), 300);
 };
 
 function TripDestinationsField({ editing, setEditing, customers, suppliers }) {
@@ -499,15 +490,28 @@ export function Insumos() {
         </label>
         <button className="lm-btn lm-btn-dark" onClick={() => {
           const filteredRows = selectedSupply ? rows.filter((row) => row.description?.trim() === selectedSupply) : rows;
+          const byUnit = summarizeBy(filteredRows, (row) => row.unit || "un", (row) => row.quantity);
           printRecordsReport({
             title: "Relatório de insumos",
             filterLabel: selectedSupply || "Todos os insumos",
             rows: filteredRows,
+            cards: [
+              { label: "total em insumos", value: formatBRL(sumValues(filteredRows, (row) => row.amount)) },
+              { label: "registros", value: filteredRows.length },
+              { label: "comprado", value: byUnit.groups.map((g) => `${g.total} ${g.label}`).join(" · ") || "—" },
+              { label: "restante", value: summarizeBy(filteredRows, (row) => row.unit || "un", (row) => row.remaining_quantity).groups.map((g) => `${g.total} ${g.label}`).join(" · ") || "—" },
+            ],
+            footerRows: [[
+              "", "", "Total", formatBRL(sumValues(filteredRows, (row) => row.amount)),
+              byUnit.groups.map((g) => `${g.total} ${g.label}`).join(" · "),
+              summarizeBy(filteredRows, (row) => row.unit || "un", (row) => Math.max(Number(row.quantity || 0) - Number(row.remaining_quantity || 0), 0)).groups.map((g) => `${g.total} ${g.label}`).join(" · "),
+              summarizeBy(filteredRows, (row) => row.unit || "un", (row) => row.remaining_quantity).groups.map((g) => `${g.total} ${g.label}`).join(" · "),
+            ]],
             columns: [
               { label: "DATA", value: (row) => formatDateShort(row.date) },
               { label: "DESCRIÇÃO", value: (row) => row.description },
               { label: "FORNECEDOR", value: (row) => supName(row.supplier_id) },
-              { label: "VALOR", value: (row) => formatBRL(row.amount) },
+              { label: "VALOR", align: "right", value: (row) => formatBRL(row.amount) },
               { label: "COMPRADO", value: (row) => `${Number(row.quantity || 0)} ${row.unit || ""}` },
               { label: "CONSUMIDO", value: (row) => `${Math.max(Number(row.quantity || 0) - Number(row.remaining_quantity || 0), 0)} ${row.unit || ""}` },
               { label: "RESTANTE", value: (row) => `${Number(row.remaining_quantity || 0)} ${row.unit || ""}` },
@@ -638,35 +642,81 @@ export function Viagens() {
           return date >= range.start && date < range.end;
         })
         .sort((first, second) => String(first.date).localeCompare(String(second.date)));
+      const tripTotal = (trip) => Number(trip.fuel_cost || 0) + Number(trip.toll_cost || 0)
+        + Number(trip.daily_allowance || 0) + Number(trip.amount || 0);
       const totalKm = trips.reduce((sum, trip) => sum + Number(trip.km || 0), 0);
-      const totalExpenses = trips.reduce((sum, trip) => sum + tripTotalCost(trip), 0);
-      const fuelTotals = {};
-      trips.forEach((trip) => tripFuelBreakdown(trip).forEach((item) => {
-        fuelTotals[item.fuel] = fuelTotals[item.fuel] || { amount: 0, quantity: 0, unit: item.unit };
-        fuelTotals[item.fuel].amount += item.amount;
-        fuelTotals[item.fuel].quantity += item.quantity;
+      const totalExpenses = sumValues(trips, tripTotal);
+      const vehicleName = (trip) => trip.vehicle_name || vehicles.find((vehicle) => vehicle.id === trip.vehicle_id)?.name || "Sem veículo";
+      const byVehicle = summarizeBy(trips, vehicleName, tripTotal);
+      const fuelRows = trips.flatMap((trip) => tripFuelBreakdown(trip).map((item) => ({
+        fuel: item.fuel,
+        amount: Number(item.amount || 0),
+        quantity: Number(item.quantity || 0),
+        unit: item.unit,
+      })));
+      const byFuel = summarizeBy(fuelRows, (row) => row.fuel, (row) => row.amount);
+      const endLabel = new Date(new Date(`${range.end}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10).split("-").reverse().join("/");
+      printWindow.document.write(buildReportHtml({
+        title: "Relatório de percursos",
+        subtitle: `Período: ${range.label} · ${range.start.split("-").reverse().join("/")} a ${endLabel}`,
+        landscape: true,
+        cards: [
+          { label: "despesas totais", value: formatBRL(totalExpenses) },
+          { label: "quilometragem total", value: `${totalKm.toLocaleString("pt-BR")} km` },
+          { label: "percursos", value: trips.length },
+          { label: "custo médio por km", value: totalKm > 0 ? formatBRL(totalExpenses / totalKm) : "—" },
+        ],
+        sections: [
+          {
+            title: "Subtotal por veículo",
+            headers: ["Veículo", "Percursos", "KM", "Total"],
+            aligns: ["left", "center", "right", "right"],
+            rows: byVehicle.groups.map((group) => [
+              group.label, group.count,
+              trips.filter((trip) => vehicleName(trip) === group.label)
+                .reduce((sum, trip) => sum + Number(trip.km || 0), 0).toLocaleString("pt-BR"),
+              formatBRL(group.total),
+            ]),
+            footerRows: [["Total geral", trips.length, totalKm.toLocaleString("pt-BR"), formatBRL(byVehicle.total)]],
+            empty: "Nenhum percurso registrado no período.",
+          },
+          {
+            title: "Combustível por tipo",
+            headers: ["Combustível", "Quantidade", "Valor"],
+            aligns: ["left", "center", "right"],
+            rows: byFuel.groups.map((group) => {
+              const entries = fuelRows.filter((row) => row.fuel === group.label);
+              const unit = entries[0]?.unit || "L";
+              const quantity = entries.reduce((sum, row) => sum + row.quantity, 0);
+              return [group.label, quantity ? `${quantity.toLocaleString("pt-BR")} ${unit}` : "—", formatBRL(group.total)];
+            }),
+            footerRows: [["Total de combustível", "", formatBRL(byFuel.total)]],
+            empty: "Nenhum abastecimento no período.",
+          },
+          {
+            title: "Percursos do período",
+            headers: ["Data", "Percurso", "Rota", "Veículo", "Combustível", "Quantidade", "KM", "Abastecimentos", "Pedágios", "Diária", "Total"],
+            aligns: ["center", "left", "left", "left", "center", "center", "right", "right", "right", "right", "right"],
+            rows: trips.map((trip) => [
+              String(trip.date || "").slice(0, 10).split("-").reverse().join("/"),
+              trip.description, trip.route, vehicleName(trip),
+              tripFuelBreakdown(trip).map((item) => item.fuel).join(" + ") || "—", formatTripFuelQuantities(trip),
+              Number(trip.km || 0).toLocaleString("pt-BR"),
+              formatBRL(trip.fuel_cost), formatBRL(trip.toll_cost),
+              formatBRL(trip.daily_allowance), formatBRL(tripTotal(trip)),
+            ]),
+            footerRows: [[
+              "", "", "", "", "", "", totalKm.toLocaleString("pt-BR"),
+              formatBRL(sumValues(trips, (trip) => trip.fuel_cost)),
+              formatBRL(sumValues(trips, (trip) => trip.toll_cost)),
+              formatBRL(sumValues(trips, (trip) => trip.daily_allowance)),
+              formatBRL(totalExpenses),
+            ]],
+            empty: "Nenhum percurso registrado no período.",
+          },
+        ],
       }));
-      const fuelTotalsText = Object.entries(fuelTotals)
-        .map(([fuel, value]) => `${fuel}: ${Math.round(value.quantity * 100) / 100} ${value.unit} (${formatBRL(value.amount)})`)
-        .join(" · ");
-      const rows = trips.map((trip) => `
-        <tr><td>${escapeReportHtml(String(trip.date || "").slice(0, 10).split("-").reverse().join("/"))}</td>
-        <td>${escapeReportHtml(trip.description)}</td><td>${escapeReportHtml(trip.route)}</td>
-        <td>${escapeReportHtml(trip.vehicle_name || vehicles.find((vehicle) => vehicle.id === trip.vehicle_id)?.name || "—")}</td>
-        <td>${escapeReportHtml(tripFuelBreakdown(trip).map((item) => item.fuel).join(" + ") || "—")}</td>
-        <td>${escapeReportHtml(formatTripFuelQuantities(trip))}</td>
-        <td>${escapeReportHtml(Number(trip.km || 0).toLocaleString("pt-BR"))}</td>
-        <td>${escapeReportHtml(formatBRL(trip.fuel_cost))}</td><td>${escapeReportHtml(formatBRL(trip.toll_cost))}</td>
-        <td>${escapeReportHtml(formatBRL(trip.daily_allowance))}</td>
-        <td>${escapeReportHtml(formatBRL(Number(trip.fuel_cost || 0) + Number(trip.toll_cost || 0) + Number(trip.daily_allowance || 0) + Number(trip.amount || 0)))}</td></tr>`);
-      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Relatório de percursos · ${escapeReportHtml(range.label)}</title>
-        <style>body{font:12px Arial,sans-serif;padding:24px;color:#222}h1{color:#354017;font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #aaa;padding:7px;text-align:left}th{background:#eee}.summary{margin-top:16px;padding:10px;border:1px solid #aaa;font-weight:bold}</style>
-        </head><body><h1>LOKAL MILITAR — Relatório de percursos</h1><p>Período: ${escapeReportHtml(range.label)} · ${escapeReportHtml(range.start)} a ${escapeReportHtml(new Date(new Date(`${range.end}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10))}</p>
-        <table><thead><tr><th>Data</th><th>Percurso</th><th>Rota</th><th>Veículo</th><th>Combustível</th><th>Quantidade</th><th>KM percorridos</th><th>Abastecimentos</th><th>Pedágios</th><th>Diária</th><th>Total</th></tr></thead>
-        <tbody>${rows.length ? rows.join("") : '<tr><td colspan="11" style="text-align:center">Nenhum percurso registrado no período.</td></tr>'}</tbody></table>
-        <div class="summary">Quilometragem total percorrida: ${escapeReportHtml(totalKm.toLocaleString("pt-BR"))} km · Despesas totais: ${escapeReportHtml(formatBRL(totalExpenses))}${fuelTotalsText ? ` · Combustíveis: ${escapeReportHtml(fuelTotalsText)}` : ""}</div></body></html>`);
       printWindow.document.close();
-      printWindow.setTimeout(() => printWindow.print(), 300);
     } catch (error) {
       printWindow.close();
       toast.error(error.response?.data?.detail || "Não foi possível gerar o relatório de percursos");
@@ -852,17 +902,31 @@ export function Manutencao() {
         </label>
         <button className="lm-btn lm-btn-dark" onClick={() => {
           const filteredRows = selectedVehicle ? rows.filter((row) => row.vehicle_id === selectedVehicle) : rows;
+          const byVehicle = summarizeBy(filteredRows, (row) => row.vehicle_model || row.plate, (row) => row.amount);
           printRecordsReport({
             title: "Relatório de manutenção",
             filterLabel: vehicleLabel,
             rows: filteredRows,
+            cards: [
+              { label: "total em manutenção", value: formatBRL(sumValues(filteredRows, (row) => row.amount)) },
+              { label: "serviços", value: filteredRows.length },
+              { label: "veículos", value: byVehicle.groups.length },
+            ],
+            extraSections: byVehicle.groups.length > 1 ? [{
+              title: "Subtotal por veículo",
+              headers: ["Veículo", "Serviços", "Total"],
+              aligns: ["left", "center", "right"],
+              rows: byVehicle.groups.map((group) => [group.label, group.count, formatBRL(group.total)]),
+              footerRows: [["Total geral", filteredRows.length, formatBRL(byVehicle.total)]],
+            }] : [],
+            footerRows: [["", "", "", "", "Total", formatBRL(sumValues(filteredRows, (row) => row.amount)), ""]],
             columns: [
               { label: "DATA", value: (row) => formatDateShort(row.date) },
               { label: "SERVIÇO", value: (row) => row.description },
               { label: "VEÍCULO", value: (row) => row.vehicle_model },
               { label: "PLACA", value: (row) => row.plate },
               { label: "KM", value: (row) => row.km },
-              { label: "VALOR", value: (row) => formatBRL(row.amount) },
+              { label: "VALOR", align: "right", value: (row) => formatBRL(row.amount) },
               { label: "PRÓX. REVISÃO", value: (row) => formatDateShort(row.next_review_date) },
             ],
           });
