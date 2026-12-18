@@ -917,13 +917,13 @@ export default function Products() {
                           )}
                         </div>
                         {rows.length > 0 && (
-                          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_60px_auto] gap-2 mt-2 font-head text-[11px] text-neutral-600">
+                          <div className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,0.85fr)_54px_auto] gap-2 mt-2 font-head text-[11px] text-neutral-600">
                             <span>Nome da medida</span><span>Medida</span><span>Unidade</span><span></span>
                           </div>
                         )}
                         {rows.map(({ entry, index: i }) => (
-                          <div key={i} className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_60px_auto] gap-2 mt-1 items-center">
-                            <input className="lm-input" placeholder="Ex.: Cintura" list="product-measurement-names" value={entry.name} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, name: e.target.value } : item) })} data-testid={`p-measurement-name-${i}`} aria-label={`Nome da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
+                          <div key={i} className="grid grid-cols-[minmax(0,1.45fr)_minmax(0,0.85fr)_54px_auto] gap-2 mt-1 items-center">
+                            <input className="lm-input !px-2" placeholder="Ex.: Cintura" list="product-measurement-names" value={entry.name} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, name: e.target.value } : item) })} data-testid={`p-measurement-name-${i}`} aria-label={`Nome da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
                             <input className="lm-input" placeholder="Ex.: 82" inputMode="decimal" value={entry.value} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, value: e.target.value } : item) })} data-testid={`p-measurement-value-${i}`} aria-label={`Valor da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
                             <input className="lm-input" placeholder="cm" value={entry.unit || "cm"} onChange={(e) => setEditing({ ...editing, measurements: editing.measurements.map((item, x) => x === i ? { ...item, unit: e.target.value } : item) })} data-testid={`p-measurement-unit-${i}`} aria-label={`Unidade da medida ${i + 1} do tamanho ${size || "sem grade"}`} />
                             <button type="button" className="text-red-700 text-xs" onClick={() => setEditing({ ...editing, measurements: editing.measurements.filter((_, x) => x !== i) })} aria-label={`Remover medida ${i + 1} do tamanho ${size || "sem grade"}`}>remover</button>
