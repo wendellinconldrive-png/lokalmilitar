@@ -1911,7 +1911,7 @@ export default function Orders({ mode }) {
         </DialogContent>
       </Dialog>
       <Dialog open={Boolean(packageCardPreview)} onOpenChange={(o) => { if (!o) setPackageCardPreview(null); }}>
-        <DialogContent className="max-w-[560px] w-[95vw] max-h-[92vh] overflow-y-auto no-print" data-testid="package-card-preview">
+        <DialogContent className="max-w-[560px] w-[95vw] max-h-[92vh] overflow-y-auto overflow-x-hidden no-print" data-testid="package-card-preview">
           <DialogHeader><DialogTitle className="font-head">Cartão do pacote · Pedido #{packageCardPreview?.order.number}</DialogTitle></DialogHeader>
           <p className="text-sm text-neutral-600">
             Cartão para colar fora da caixa, dois por folha A5, só com remetente, destinatário,
@@ -1988,8 +1988,8 @@ export default function Orders({ mode }) {
                         (sum, other) => sum + (Number(other.items[option.id]) || 0), 0,
                       );
                       return (
-                        <div key={option.id} className="flex items-center gap-2">
-                          <div className="flex-1 min-w-0">
+                        <div key={option.id} className="lm-box-item-row">
+                          <div className="lm-box-item-text">
                             <div className="text-sm font-semibold leading-snug">
                               {option.description}{option.size ? ` · ${option.size}` : ""}
                             </div>
