@@ -132,6 +132,7 @@ export default function PrintOrderA4({ order, settings, customer, vendor, captur
           <Info label="Vendedor" value={order.vendor_name} strong />
           <Info label="Telefone do vendedor" value={vendor?.phone} />
           {order.delivery_type === "CORREIO" && <Info label="Forma de entrega" value="Correio/transportadora" />}
+          {order.invoice_number && <Info label="Nota fiscal nº" value={order.invoice_number} />}
           {order.status === "Entregue" && order.delivery_type === "ENTREGA" && order.vehicle_name && <Info label="Veículo utilizado" value={order.vehicle_name} />}
           {order.original_order_id && <Info label="Referente ao pedido" value={order.original_number ? `#${order.original_number}` : "Vinculado"} />}
           {order.avulsa && <Info label="Tipo" value="Troca/devolução avulsa" />}

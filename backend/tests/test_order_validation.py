@@ -155,3 +155,46 @@ def test_uber_details_normalized():
 
 def test_uber_pickup_invalid_rejected():
     assert_rejected(valid_payload(delivery_type="UBER", uber_pickup_at="ontem"))
+
+
+def test_invoice_number_normalized_on_create():
+    payload = valid_payload(invoice_number="  123456  ")
+    _validate_order_payload(payload, payload)
+    assert payload["invoice_number"] == "123456"
+
+
+def test_invoice_number_blank_becomes_none():
+    payload = valid_payload(invoice_number="   ")
+    _validate_order_payload(payload, payload)
+    assert payload["invoice_number"] is None
+
+
+def test_invoice_number_cleared_on_edit():
+    old = valid_payload(invoice_number="123456")
+    payload = {"invoice_number": ""}
+    _validate_order_payload({**old, **payload}, payload, old=old)
+    assert payload["invoice_number"] is None
+
+
+def test_invoice_number_invalid_rejected():
+    assert_rejected(valid_payload(invoice_number=123456))
+    assert_rejected(valid_payload(invoice_number="1" * 45))
+
+
+def test_invoice_number_untouched_on_status_only_update():
+    old = valid_payload(invoice_number="123456")
+    payload = {"status": "Separado"}
+    _validate_order_payload({**old, **payload}, payload, old=old)
+    assert "invoice_number" not in payload
+
+
+def test_fulfill_invoice_update_sets_only_when_filled():
+    from server import _fulfill_invoice_update
+
+    assert _fulfill_invoice_update({"invoice_number": " 987 "}) == {"invoice_number": "987"}
+    # Vazio/ausente no apaga a nota já salva no pedido.
+    assert _fulfill_invoice_update({"invoice_number": ""}) == {}
+    assert _fulfill_invoice_update({"invoice_number": None}) == {}
+    assert _fulfill_invoice_update({}) == {}
+    with pytest.raises(HTTPException):
+        _fulfill_invoice_update({"invoice_number": "1" * 45})
