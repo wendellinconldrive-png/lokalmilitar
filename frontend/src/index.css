@@ -193,8 +193,16 @@ h1, h2, h3 { color: var(--title-color); }
 .lm-invoice-input { font-size: 18px; font-weight: 600; letter-spacing: .02em; padding: 12px; }
 /* Seletor de quantidade compacto (cartão do pacote / itens por caixa):
    vem depois do .input (width:100%) para o campo não esticar e espremer o texto. */
-.lm-qty-input { width: 3.25rem; flex: none; text-align: center; padding: 6px 2px; }
-.lm-qty-btn { flex: none; padding: 0.35rem 0.65rem; }
+/* Especificidade maior que .input (width:100%): o seletor fica compacto
+   mesmo se a ordem do CSS compilado mudar. */
+.input.lm-qty-input, .lm-input.lm-qty-input {
+  width: 3.25rem; min-width: 3.25rem; max-width: 3.25rem;
+  flex: 0 0 3.25rem; text-align: center; padding: 6px 2px;
+}
+.lm-qty-btn { flex: 0 0 auto; padding: 0.35rem 0.65rem; }
+/* Linha de item do cartão do pacote: texto estendido, seletor à direita. */
+.lm-box-item-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.lm-box-item-text { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
 select option:checked, select option:focus, select option:hover {
   background-color: var(--selection-blue);
   color: #FFFFFF;
