@@ -1903,15 +1903,15 @@ export default function Orders({ mode }) {
             <label className="block">
               <div className="text-[11px] font-mono text-neutral-500">Quantos cartões? (um por caixa/volume)</div>
               <div className="flex items-center gap-2">
-                <button type="button" className="lm-btn lm-btn-outline" aria-label="Diminuir quantidade de cartões"
+                <button type="button" className="lm-btn lm-btn-outline lm-qty-btn" aria-label="Diminuir quantidade de cartões"
                   onClick={() => setPackageCardQuantity((Number(packageCardPreview?.quantity) || 1) - 1)}
                   data-testid="package-card-qty-minus">−</button>
-                <input type="number" min="1" max={PACKAGE_CARD_MAX} className="input w-24 text-center text-lg font-bold"
+                <input type="number" min="1" max={PACKAGE_CARD_MAX} className="input lm-qty-input text-lg font-bold"
                   value={packageCardPreview?.quantity ?? 1}
                   onChange={(e) => updatePackageCard({ quantity: e.target.value })}
                   onBlur={(e) => setPackageCardQuantity(e.target.value)}
                   data-testid="package-card-qty" />
-                <button type="button" className="lm-btn lm-btn-outline" aria-label="Aumentar quantidade de cartões"
+                <button type="button" className="lm-btn lm-btn-outline lm-qty-btn" aria-label="Aumentar quantidade de cartões"
                   onClick={() => setPackageCardQuantity((Number(packageCardPreview?.quantity) || 1) + 1)}
                   data-testid="package-card-qty-plus">+</button>
                 <span className="text-sm text-neutral-600">
@@ -1971,20 +1971,20 @@ export default function Orders({ mode }) {
                       return (
                         <div key={option.id} className="flex items-center gap-2">
                           <div className="flex-1 min-w-0">
-                            <div className="text-sm font-semibold truncate">
+                            <div className="text-sm font-semibold leading-snug">
                               {option.description}{option.size ? ` · ${option.size}` : ""}
                             </div>
                             <div className={`text-xs ${allocated > option.totalQty ? "text-red-700 font-bold" : "text-neutral-500"}`}>
                               {allocated} de {option.totalQty} nas caixas{option.source === "observações" ? " · das observações" : ""}
                             </div>
                           </div>
-                          <button type="button" className="lm-btn lm-btn-outline" aria-label={`Diminuir ${option.description} na caixa ${boxIndex + 1}`}
+                          <button type="button" className="lm-btn lm-btn-outline lm-qty-btn" aria-label={`Diminuir ${option.description} na caixa ${boxIndex + 1}`}
                             onClick={() => setBoxItemQty(boxIndex, option, (Number(box.items[option.id]) || 0) - 1)}>−</button>
-                          <input type="number" min="0" max={option.totalQty} className="input w-16 text-center font-bold"
+                          <input type="number" min="0" max={option.totalQty} className="input lm-qty-input font-bold"
                             value={Number(box.items[option.id]) || 0}
                             onChange={(e) => setBoxItemQty(boxIndex, option, e.target.value)}
                             data-testid={`package-box-${boxIndex}-item-${option.id}`} />
-                          <button type="button" className="lm-btn lm-btn-outline" aria-label={`Aumentar ${option.description} na caixa ${boxIndex + 1}`}
+                          <button type="button" className="lm-btn lm-btn-outline lm-qty-btn" aria-label={`Aumentar ${option.description} na caixa ${boxIndex + 1}`}
                             onClick={() => setBoxItemQty(boxIndex, option, (Number(box.items[option.id]) || 0) + 1)}>+</button>
                         </div>
                       );

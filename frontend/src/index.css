@@ -191,6 +191,10 @@ h1, h2, h3 { color: var(--title-color); }
 .lm-input:focus, .input:focus, .crud-input:focus { border-color: var(--olive); outline: none; }
 /* Nota fiscal: fonte maior para leitura/digitação (pedido Wendel 22/12/2026) */
 .lm-invoice-input { font-size: 18px; font-weight: 600; letter-spacing: .02em; padding: 12px; }
+/* Seletor de quantidade compacto (cartão do pacote / itens por caixa):
+   vem depois do .input (width:100%) para o campo não esticar e espremer o texto. */
+.lm-qty-input { width: 3.25rem; flex: none; text-align: center; padding: 6px 2px; }
+.lm-qty-btn { flex: none; padding: 0.35rem 0.65rem; }
 select option:checked, select option:focus, select option:hover {
   background-color: var(--selection-blue);
   color: #FFFFFF;
