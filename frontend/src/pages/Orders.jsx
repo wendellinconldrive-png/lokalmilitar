@@ -20,6 +20,8 @@ import { formatRouteKm, selectDeliveryRouteOrders } from "@/lib/deliveryRoute";
 import { enterLandscapeSignature, exitLandscapeSignature } from "@/lib/signatureOrientation";
 import { customerSpecificPrice, repriceItemsForCustomer, resolveOrderItemPrice } from "@/lib/customerPricing";
 import { buildOrderLabelsHtml, labelItemToLine, parseLabelItemLine, parseOrderLabels } from "@/lib/orderLabels";
+import { buildPackageCardsHtml, buildPackageItemOptions, normalizePackageCardQty, overAllocatedOptions, PACKAGE_CARD_MAX } from "@/lib/packageCard";
+import { customerAddressWithComplement, formatCustomerPhone } from "@/lib/customerFields";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
@@ -114,6 +116,7 @@ export default function Orders({ mode }) {
   const [printingVendor, setPrintingVendor] = useState(null);
   const [printMode, setPrintMode] = useState("a4"); // a4 | 80
   const [labelsPreview, setLabelsPreview] = useState(null); // { order, labels: [{ name, itemsText }] }
+  const [packageCardPreview, setPackageCardPreview] = useState(null); // { order, quantity, recipient, address, phone, invoiceNumber }
   const [reportOpen, setReportOpen] = useState(false);
   const [reportFilter, setReportFilter] = useState({ from: "", to: "", type: "ALL" });
   const [fulfillment, setFulfillment] = useState(null);
@@ -737,6 +740,72 @@ export default function Orders({ mode }) {
     }));
     printWindow.document.close();
     setLabelsPreview(null);
+  };
+
+  // Cartão do pacote: vai fora da caixa, sem itens nem valores.
+  // Quantidade de cartões = número de caixas/volumes do pedido.
+  const openPackageCardPreview = () => {
+    if (!printing) return;
+    const customer = cust(printing.customer_id);
+    const itemOptions = buildPackageItemOptions(printing);
+    setPackageCardPreview({
+      order: printing,
+      quantity: 1,
+      recipient: printing.customer_name || customer?.name || "",
+      address: customerAddressWithComplement(customer) || "",
+      phone: formatCustomerPhone(customer?.phone) || "",
+      invoiceNumber: printing.invoice_number || "",
+      includeItems: true,
+      itemOptions,
+      // Começa com tudo na caixa 1; ele redistribui entre as caixas.
+      boxes: [{ items: Object.fromEntries(itemOptions.map((option) => [option.id, option.totalQty])) }],
+    });
+  };
+  const updatePackageCard = (patch) => setPackageCardPreview((current) => (current ? { ...current, ...patch } : current));
+  const setPackageCardQuantity = (value) => setPackageCardPreview((current) => {
+    if (!current) return current;
+    const quantity = normalizePackageCardQty(value);
+    const boxes = Array.from({ length: quantity }, (_, index) => current.boxes[index] || { items: {} });
+    return { ...current, quantity, boxes };
+  });
+  const setBoxItemQty = (boxIndex, option, value) => setPackageCardPreview((current) => {
+    if (!current) return current;
+    const qty = Math.min(option.totalQty, Math.max(0, Math.floor(Number(value) || 0)));
+    return {
+      ...current,
+      boxes: current.boxes.map((box, index) => (index === boxIndex
+        ? { items: { ...box.items, [option.id]: qty } }
+        : box)),
+    };
+  });
+  const printPackageCards = () => {
+    if (!packageCardPreview) return;
+    if (!packageCardPreview.recipient.trim()) return toast.error("Informe o destinatário do cartão do pacote");
+    if (packageCardPreview.includeItems) {
+      const over = overAllocatedOptions(packageCardPreview.itemOptions, packageCardPreview.boxes);
+      if (over.length) return toast.error(`Quantidade nas caixas passou do pedido: ${over.map((option) => `${option.description} ${option.size}`).join(", ")}`);
+    }
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return toast.error("Permita pop-ups para imprimir o cartão do pacote");
+    printWindow.document.write(buildPackageCardsHtml({
+      orderNumber: packageCardPreview.order.number,
+      quantity: normalizePackageCardQty(packageCardPreview.quantity),
+      recipient: packageCardPreview.recipient.trim(),
+      address: packageCardPreview.address.trim(),
+      phone: packageCardPreview.phone.trim(),
+      invoiceNumber: packageCardPreview.invoiceNumber.trim(),
+      senderName: settings?.store_full_name || "LOKAL MILITAR",
+      senderAddress: settings?.address || "",
+      senderPhone: settings?.phone || "",
+      includeItems: packageCardPreview.includeItems,
+      boxes: packageCardPreview.boxes.map((box) => ({
+        items: packageCardPreview.itemOptions
+          .map((option) => ({ qty: Number(box.items[option.id]) || 0, description: option.description, size: option.size }))
+          .filter((item) => item.qty > 0),
+      })),
+    }));
+    printWindow.document.close();
+    setPackageCardPreview(null);
   };
 
   const printSelectedOrders = async () => {
@@ -1771,6 +1840,7 @@ export default function Orders({ mode }) {
               <button className="lm-btn lm-btn-outline" onClick={saveJpeg} disabled={savingJpeg} data-testid="preview-jpeg"><Download size={15}/>{savingJpeg ? "Gerando JPEG..." : "Salvar JPEG A4"}</button>
             </>}
             <button className="lm-btn lm-btn-outline" onClick={openLabelsPreview} data-testid="preview-labels-a5"><Printer size={15}/>Identificações A5</button>
+            <button className="lm-btn lm-btn-outline" onClick={openPackageCardPreview} data-testid="preview-package-card"><Printer size={15}/>Cartão do pacote</button>
             {printing?.whatsapp_shared_at && <span className="text-xs text-green-800 self-center" data-testid="whatsapp-shared-status">
               Compartilhado em {formatDateShort(printing.whatsapp_shared_at)} · {printing.whatsapp_share_count || 1} vez(es)
             </span>}
@@ -1818,6 +1888,120 @@ export default function Orders({ mode }) {
                 <Printer size={15}/>Imprimir identificações
               </button>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(packageCardPreview)} onOpenChange={(o) => { if (!o) setPackageCardPreview(null); }}>
+        <DialogContent className="max-w-[560px] w-[95vw] max-h-[92vh] overflow-y-auto no-print" data-testid="package-card-preview">
+          <DialogHeader><DialogTitle className="font-head">Cartão do pacote · Pedido #{packageCardPreview?.order.number}</DialogTitle></DialogHeader>
+          <p className="text-sm text-neutral-600">
+            Cartão para colar fora da caixa, dois por folha A5, só com remetente, destinatário,
+            pedido e nota fiscal — sem itens e sem valores. Confira e ajuste antes de imprimir;
+            nada é salvo no pedido.
+          </p>
+          <div className="space-y-3">
+            <label className="block">
+              <div className="text-[11px] font-mono text-neutral-500">Quantos cartões? (um por caixa/volume)</div>
+              <div className="flex items-center gap-2">
+                <button type="button" className="lm-btn lm-btn-outline" aria-label="Diminuir quantidade de cartões"
+                  onClick={() => setPackageCardQuantity((Number(packageCardPreview?.quantity) || 1) - 1)}
+                  data-testid="package-card-qty-minus">−</button>
+                <input type="number" min="1" max={PACKAGE_CARD_MAX} className="input w-24 text-center text-lg font-bold"
+                  value={packageCardPreview?.quantity ?? 1}
+                  onChange={(e) => updatePackageCard({ quantity: e.target.value })}
+                  onBlur={(e) => setPackageCardQuantity(e.target.value)}
+                  data-testid="package-card-qty" />
+                <button type="button" className="lm-btn lm-btn-outline" aria-label="Aumentar quantidade de cartões"
+                  onClick={() => setPackageCardQuantity((Number(packageCardPreview?.quantity) || 1) + 1)}
+                  data-testid="package-card-qty-plus">+</button>
+                <span className="text-sm text-neutral-600">
+                  {normalizePackageCardQty(packageCardPreview?.quantity) > 1
+                    ? `Cartões numerados VOLUME 1 DE ${normalizePackageCardQty(packageCardPreview?.quantity)} em diante.`
+                    : "Uma caixa só."}
+                </span>
+              </div>
+            </label>
+            <label className="block">
+              <div className="text-[11px] font-mono text-neutral-500">Destinatário</div>
+              <input className="input font-semibold" value={packageCardPreview?.recipient || ""}
+                onChange={(e) => updatePackageCard({ recipient: e.target.value })}
+                data-testid="package-card-recipient" />
+            </label>
+            <label className="block">
+              <div className="text-[11px] font-mono text-neutral-500">Endereço (em branco sai linha para preencher à mão)</div>
+              <textarea className="input" rows={2} value={packageCardPreview?.address || ""}
+                onChange={(e) => updatePackageCard({ address: e.target.value })}
+                data-testid="package-card-address" />
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block">
+                <div className="text-[11px] font-mono text-neutral-500">Telefone</div>
+                <input className="input" value={packageCardPreview?.phone || ""}
+                  onChange={(e) => updatePackageCard({ phone: e.target.value })}
+                  data-testid="package-card-phone" />
+              </label>
+              <label className="block">
+                <div className="text-[11px] font-mono text-neutral-500">Nota fiscal nº (em branco sai linha)</div>
+                <input className="input" value={packageCardPreview?.invoiceNumber || ""}
+                  onChange={(e) => updatePackageCard({ invoiceNumber: e.target.value })}
+                  data-testid="package-card-invoice" />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" className="h-5 w-5" checked={Boolean(packageCardPreview?.includeItems)}
+                onChange={(e) => updatePackageCard({ includeItems: e.target.checked })}
+                data-testid="package-card-include-items" />
+              Imprimir também o cartão de itens de cada caixa
+            </label>
+            {packageCardPreview?.includeItems && (
+              <div className="space-y-3">
+                <p className="text-sm text-neutral-600">
+                  Selecione o que vai em cada caixa. O cartão de itens sai na mesma folha A5 do
+                  cartão do pacote, com o mesmo VOLUME, para bater caixa externa x itens.
+                </p>
+                {(packageCardPreview.boxes || []).map((box, boxIndex) => (
+                  <div key={boxIndex} className="rounded border p-3 space-y-2" data-testid={`package-box-${boxIndex}`}>
+                    <div className="font-head text-sm">
+                      Caixa {boxIndex + 1} de {normalizePackageCardQty(packageCardPreview.quantity)}
+                    </div>
+                    {(packageCardPreview.itemOptions || []).map((option) => {
+                      const allocated = (packageCardPreview.boxes || []).reduce(
+                        (sum, other) => sum + (Number(other.items[option.id]) || 0), 0,
+                      );
+                      return (
+                        <div key={option.id} className="flex items-center gap-2">
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-semibold truncate">
+                              {option.description}{option.size ? ` · ${option.size}` : ""}
+                            </div>
+                            <div className={`text-xs ${allocated > option.totalQty ? "text-red-700 font-bold" : "text-neutral-500"}`}>
+                              {allocated} de {option.totalQty} nas caixas{option.source === "observações" ? " · das observações" : ""}
+                            </div>
+                          </div>
+                          <button type="button" className="lm-btn lm-btn-outline" aria-label={`Diminuir ${option.description} na caixa ${boxIndex + 1}`}
+                            onClick={() => setBoxItemQty(boxIndex, option, (Number(box.items[option.id]) || 0) - 1)}>−</button>
+                          <input type="number" min="0" max={option.totalQty} className="input w-16 text-center font-bold"
+                            value={Number(box.items[option.id]) || 0}
+                            onChange={(e) => setBoxItemQty(boxIndex, option, e.target.value)}
+                            data-testid={`package-box-${boxIndex}-item-${option.id}`} />
+                          <button type="button" className="lm-btn lm-btn-outline" aria-label={`Aumentar ${option.description} na caixa ${boxIndex + 1}`}
+                            onClick={() => setBoxItemQty(boxIndex, option, (Number(box.items[option.id]) || 0) + 1)}>+</button>
+                        </div>
+                      );
+                    })}
+                    {!(packageCardPreview.itemOptions || []).length && (
+                      <div className="text-sm text-neutral-500">Este pedido não tem itens para selecionar.</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="lm-btn lm-btn-outline" onClick={() => setPackageCardPreview(null)}>Cancelar</button>
+            <button type="button" className="lm-btn lm-btn-olive" onClick={printPackageCards} data-testid="package-card-print">
+              <Printer size={15}/>Imprimir cartão do pacote
+            </button>
           </div>
         </DialogContent>
       </Dialog>
