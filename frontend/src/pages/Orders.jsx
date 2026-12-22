@@ -19,12 +19,13 @@ import { applySizeGrade, gradeQuantitiesFromItems, mergeDuplicateItems, newIdemp
 import { formatRouteKm, selectDeliveryRouteOrders } from "@/lib/deliveryRoute";
 import { enterLandscapeSignature, exitLandscapeSignature } from "@/lib/signatureOrientation";
 import { customerSpecificPrice, repriceItemsForCustomer, resolveOrderItemPrice } from "@/lib/customerPricing";
+import { buildOrderLabelsHtml, labelItemToLine, parseLabelItemLine, parseOrderLabels } from "@/lib/orderLabels";
 
 const BLANK_ORDER = {
   type: "VENDA", status: "Anotado", customer_id: "", customer_name: "",
   items: [], returned_items: [], exchanged_items: [],
   discount: 0, payment: "PIX", notes: "", avulsa: false, original_order_id: "",
-  expected_date: "", delivery_type: "", payment_due_date: "", uber_plate: "", uber_car_model: "", uber_pickup_at: "",
+  expected_date: "", delivery_type: "", payment_due_date: "", uber_plate: "", uber_car_model: "", uber_pickup_at: "", invoice_number: "",
 };
 const DELIVERY_TYPE_LABELS = { ENTREGA: "Entrega com veículo", RETIRADA: "Retirada", CORREIO: "Correio", A_PE: "A pé", UBER: "Uber" };
 const nowLocalInput = () => {
@@ -112,6 +113,7 @@ export default function Orders({ mode }) {
   const [printing, setPrinting] = useState(null);
   const [printingVendor, setPrintingVendor] = useState(null);
   const [printMode, setPrintMode] = useState("a4"); // a4 | 80
+  const [labelsPreview, setLabelsPreview] = useState(null); // { order, labels: [{ name, itemsText }] }
   const [reportOpen, setReportOpen] = useState(false);
   const [reportFilter, setReportFilter] = useState({ from: "", to: "", type: "ALL" });
   const [fulfillment, setFulfillment] = useState(null);
@@ -326,6 +328,7 @@ export default function Orders({ mode }) {
     copy.expected_date = copy.expected_date ? String(copy.expected_date).slice(0, 10) : "";
     copy.payment_due_date = copy.payment_due_date ? String(copy.payment_due_date).slice(0, 10) : "";
     copy.delivery_type = copy.delivery_type || "";
+    copy.invoice_number = copy.invoice_number || "";
     initialFormSnapshot.current = JSON.stringify(copy);
     allowFormClose.current = false;
     setFormError("");
@@ -364,6 +367,7 @@ export default function Orders({ mode }) {
       uber_pickup_at: order.uber_pickup_at ? String(order.uber_pickup_at).slice(0, 16) : nowLocalInput(),
       signature: "",
       signer_name: order.signer_name || "",
+      invoice_number: order.invoice_number || "",
       step: "review",
     });
   };
@@ -582,6 +586,7 @@ export default function Orders({ mode }) {
         uber_plate: editing.delivery_type === "UBER" ? editing.uber_plate?.trim().toUpperCase() || null : null,
         uber_car_model: editing.delivery_type === "UBER" ? editing.uber_car_model?.trim() || null : null,
         uber_pickup_at: editing.delivery_type === "UBER" ? editing.uber_pickup_at || null : null,
+        invoice_number: editing.invoice_number?.trim() || null,
       };
       const response = editing.id
         ? await api.put(`/orders/${editing.id}`, payload)
@@ -697,6 +702,42 @@ export default function Orders({ mode }) {
       setLoadingPrintOrderId("");
     }
   }, [buildPrintableOrder, vendors]);
+
+  // Identificações A5 por pessoa (pedido agrupado): prévia editável a
+  // partir das observações, sem salvar nada no pedido.
+  const openLabelsPreview = () => {
+    if (!printing) return;
+    setLabelsPreview({
+      order: printing,
+      labels: parseOrderLabels(printing).map((label) => ({
+        name: label.name,
+        itemsText: label.items.map(labelItemToLine).join("\n"),
+      })),
+    });
+  };
+  const updateLabel = (index, patch) => setLabelsPreview((current) => current ? {
+    ...current,
+    labels: current.labels.map((label, i) => (i === index ? { ...label, ...patch } : label)),
+  } : current);
+  const printLabels = () => {
+    if (!labelsPreview) return;
+    const labels = labelsPreview.labels
+      .map((label) => ({
+        name: label.name.trim(),
+        items: label.itemsText.split("\n").map(parseLabelItemLine).filter(Boolean),
+      }))
+      .filter((label) => label.name);
+    if (!labels.length) return toast.error("Informe ao menos uma pessoa para imprimir as identificações");
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return toast.error("Permita pop-ups para imprimir as identificações");
+    printWindow.document.write(buildOrderLabelsHtml({
+      orderNumber: labelsPreview.order.number,
+      customerName: labelsPreview.order.customer_name || cust(labelsPreview.order.customer_id)?.name || "",
+      labels,
+    }));
+    printWindow.document.close();
+    setLabelsPreview(null);
+  };
 
   const printSelectedOrders = async () => {
     const selectedOrders = shownOrders.filter((order) => selectedVisibleOrderIds.includes(order.id));
@@ -823,6 +864,7 @@ export default function Orders({ mode }) {
         uber_pickup_at: fulfillment.delivery_type === "UBER" ? fulfillment.uber_pickup_at || null : null,
         signature: fulfillment.signature || null,
         signer_name: fulfillment.signer_name?.trim() || null,
+        invoice_number: fulfillment.invoice_number?.trim() || null,
       });
       setOrders((current) => current.map((order) => (
         order.id === fulfillment.order.id ? response.data : order
@@ -1728,6 +1770,7 @@ export default function Orders({ mode }) {
               </button>
               <button className="lm-btn lm-btn-outline" onClick={saveJpeg} disabled={savingJpeg} data-testid="preview-jpeg"><Download size={15}/>{savingJpeg ? "Gerando JPEG..." : "Salvar JPEG A4"}</button>
             </>}
+            <button className="lm-btn lm-btn-outline" onClick={openLabelsPreview} data-testid="preview-labels-a5"><Printer size={15}/>Identificações A5</button>
             {printing?.whatsapp_shared_at && <span className="text-xs text-green-800 self-center" data-testid="whatsapp-shared-status">
               Compartilhado em {formatDateShort(printing.whatsapp_shared_at)} · {printing.whatsapp_share_count || 1} vez(es)
             </span>}
@@ -1736,6 +1779,44 @@ export default function Orders({ mode }) {
             <div className="shadow-lg">
               {printing && printMode==="a4" && <PrintOrderA4 order={printing} settings={settings} customer={cust(printing.customer_id)} vendor={printingVendor} captureRef={jpegTargetRef}/>}
               {printing && printMode==="80" && <PrintOrder80mm order={printing} settings={settings}/>}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(labelsPreview)} onOpenChange={(o) => { if (!o) setLabelsPreview(null); }}>
+        <DialogContent className="max-w-[640px] w-[95vw] max-h-[92vh] overflow-y-auto no-print" data-testid="labels-preview">
+          <DialogHeader><DialogTitle className="font-head">Identificações A5 · Pedido #{labelsPreview?.order.number}</DialogTitle></DialogHeader>
+          <p className="text-sm text-neutral-600">
+            Uma identificação por pessoa, duas por folha A5, para colocar dentro do material de cada um.
+            Confira e ajuste nome e itens antes de imprimir — nada é salvo no pedido.
+          </p>
+          <div className="space-y-3">
+            {(labelsPreview?.labels || []).map((label, index) => (
+              <div key={index} className="rounded border p-3 space-y-2">
+                <div className="flex gap-2">
+                  <input className="input flex-1 font-semibold" value={label.name} placeholder="Nome da pessoa"
+                    onChange={(e) => updateLabel(index, { name: e.target.value })}
+                    data-testid={`label-name-${index}`} />
+                  <button type="button" className="lm-btn lm-btn-outline" aria-label={`Remover ${label.name || "pessoa"}`}
+                    onClick={() => setLabelsPreview((current) => current ? { ...current, labels: current.labels.filter((_, i) => i !== index) } : current)}
+                    data-testid={`label-remove-${index}`}><Trash2 size={15}/></button>
+                </div>
+                <textarea className="input" rows={Math.max(2, label.itemsText.split("\n").length)} value={label.itemsText}
+                  placeholder={"Um item por linha, ex.:\n2x Fardas completas XG"}
+                  onChange={(e) => updateLabel(index, { itemsText: e.target.value })}
+                  data-testid={`label-items-${index}`} />
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap justify-between gap-2">
+            <button type="button" className="lm-btn lm-btn-outline"
+              onClick={() => setLabelsPreview((current) => current ? { ...current, labels: [...current.labels, { name: "", itemsText: "" }] } : current)}
+              data-testid="label-add"><Plus size={15}/>Adicionar pessoa</button>
+            <div className="flex gap-2">
+              <button type="button" className="lm-btn lm-btn-outline" onClick={() => setLabelsPreview(null)}>Cancelar</button>
+              <button type="button" className="lm-btn lm-btn-olive" onClick={printLabels} data-testid="labels-print">
+                <Printer size={15}/>Imprimir identificações
+              </button>
             </div>
           </div>
         </DialogContent>
@@ -1943,6 +2024,8 @@ export default function Orders({ mode }) {
                   </select></label>
                 <label><div className="text-[11px] font-mono text-neutral-500">Data prevista</div>
                   <input type="date" className="input" value={editing.expected_date || ""} onChange={e=>setEditing({...editing, expected_date:e.target.value})} data-testid="order-expected-date"/></label>
+                <label><div className="text-[11px] font-mono text-neutral-500">Nota fiscal nº (opcional)</div>
+                  <input className="input" maxLength={44} placeholder="Ex.: 123456" value={editing.invoice_number || ""} onChange={e=>setEditing({...editing, invoice_number:e.target.value})} data-testid="order-invoice-number"/></label>
                 {editing.payment === "Prazo" && (
                   <label><div className="text-[11px] font-mono text-neutral-500">Vencimento (prazo)</div>
                     <input type="date" className="input" value={editing.payment_due_date || ""} onChange={e=>setEditing({...editing, payment_due_date:e.target.value})} data-testid="order-payment-due-date"/></label>
@@ -2167,6 +2250,11 @@ export default function Orders({ mode }) {
                       <option value="A_PE">A pé</option>
                       <option value="UBER">Uber</option>
                     </select>
+                  </label>
+                  <label className="block text-sm">Nota fiscal nº (opcional)
+                    <input className="input mt-1" maxLength={44} placeholder="Ex.: 123456" value={fulfillment.invoice_number || ""}
+                      onChange={(event) => setFulfillment({ ...fulfillment, invoice_number: event.target.value })}
+                      data-testid="fulfillment-invoice-number" />
                   </label>
                   {fulfillment.delivery_type === "ENTREGA" && (
                     <label className="block text-sm">Veículo utilizado

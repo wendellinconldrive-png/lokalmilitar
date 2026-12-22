@@ -810,6 +810,7 @@ class Order(BaseModel):
     uber_plate: Optional[str] = None  # placa do carro do Uber que retirou
     uber_car_model: Optional[str] = None  # modelo do carro do Uber
     uber_pickup_at: Optional[str] = None  # horário da retirada pelo Uber (ISO local)
+    invoice_number: Optional[str] = None  # número da nota fiscal (opcional)
     signature: Optional[str] = None
     signer_name: Optional[str] = None
     whatsapp_shared_at: Optional[str] = None
@@ -3449,6 +3450,23 @@ def _normalize_uber_details(order: dict):
     elif pickup == "":
         order["uber_pickup_at"] = None
 
+def _normalize_invoice_number(order: dict):
+    """Número da nota fiscal opcional: trim, vazio vira None, limite de tamanho."""
+    value = order.get("invoice_number")
+    if value is None:
+        return
+    if not isinstance(value, str) or len(value.strip()) > 44:
+        raise HTTPException(422, "Informe um número de nota fiscal válido")
+    order["invoice_number"] = value.strip() or None
+
+def _fulfill_invoice_update(payload: dict) -> dict:
+    """NF no concluir: só grava quando vem preenchida; vazia preserva a salva."""
+    holder = {"invoice_number": payload.get("invoice_number")}
+    _normalize_invoice_number(holder)
+    if holder["invoice_number"]:
+        return {"invoice_number": holder["invoice_number"]}
+    return {}
+
 def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = None):
     """Business validation for order create/update.
 
@@ -3480,6 +3498,10 @@ def _validate_order_payload(order: dict, payload: dict, old: Optional[dict] = No
         for f in ("uber_plate", "uber_car_model", "uber_pickup_at"):
             if f in payload:
                 payload[f] = order.get(f)
+    if field_touched("invoice_number"):
+        _normalize_invoice_number(order)
+        if "invoice_number" in payload:
+            payload["invoice_number"] = order.get("invoice_number")
     for date_field, label in (("expected_date", "Data prevista"),
                               ("payment_due_date", "Vencimento do pagamento")):
         if field_touched(date_field) and not _valid_order_date(order.get(date_field)):
@@ -4346,6 +4368,7 @@ async def fulfill_order(oid: str, payload: dict, user: dict = Depends(get_curren
         update.update(uber)
     else:
         update.update({"uber_plate": None, "uber_car_model": None, "uber_pickup_at": None})
+    update.update(_fulfill_invoice_update(payload))
     signer_name = payload.get("signer_name")
     if signer_name is not None:
         if not isinstance(signer_name, str) or len(signer_name) > 200:
