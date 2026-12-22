@@ -189,6 +189,8 @@ h1, h2, h3 { color: var(--title-color); }
   border-color: var(--line);
 }
 .lm-input:focus, .input:focus, .crud-input:focus { border-color: var(--olive); outline: none; }
+/* Nota fiscal: fonte maior para leitura/digitação (pedido Wendel 22/12/2026) */
+.lm-invoice-input { font-size: 18px; font-weight: 600; letter-spacing: .02em; padding: 12px; }
 select option:checked, select option:focus, select option:hover {
   background-color: var(--selection-blue);
   color: #FFFFFF;

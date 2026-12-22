@@ -2024,8 +2024,8 @@ export default function Orders({ mode }) {
                   </select></label>
                 <label><div className="text-[11px] font-mono text-neutral-500">Data prevista</div>
                   <input type="date" className="input" value={editing.expected_date || ""} onChange={e=>setEditing({...editing, expected_date:e.target.value})} data-testid="order-expected-date"/></label>
-                <label><div className="text-[11px] font-mono text-neutral-500">Nota fiscal nº (opcional)</div>
-                  <input className="input" maxLength={44} placeholder="Ex.: 123456" value={editing.invoice_number || ""} onChange={e=>setEditing({...editing, invoice_number:e.target.value})} data-testid="order-invoice-number"/></label>
+                <label className="col-span-2 md:col-span-1"><div className="text-sm font-semibold text-neutral-700">Nota fiscal nº (opcional)</div>
+                  <input className="input lm-invoice-input" maxLength={44} placeholder="Ex.: 123456" autoComplete="off" value={editing.invoice_number || ""} onChange={e=>setEditing({...editing, invoice_number:e.target.value})} data-testid="order-invoice-number"/></label>
                 {editing.payment === "Prazo" && (
                   <label><div className="text-[11px] font-mono text-neutral-500">Vencimento (prazo)</div>
                     <input type="date" className="input" value={editing.payment_due_date || ""} onChange={e=>setEditing({...editing, payment_due_date:e.target.value})} data-testid="order-payment-due-date"/></label>
@@ -2251,8 +2251,8 @@ export default function Orders({ mode }) {
                       <option value="UBER">Uber</option>
                     </select>
                   </label>
-                  <label className="block text-sm">Nota fiscal nº (opcional)
-                    <input className="input mt-1" maxLength={44} placeholder="Ex.: 123456" value={fulfillment.invoice_number || ""}
+                  <label className="block text-base font-semibold text-neutral-700">Nota fiscal nº (opcional)
+                    <input className="input lm-invoice-input mt-1" maxLength={44} placeholder="Ex.: 123456" autoComplete="off" value={fulfillment.invoice_number || ""}
                       onChange={(event) => setFulfillment({ ...fulfillment, invoice_number: event.target.value })}
                       data-testid="fulfillment-invoice-number" />
                   </label>
