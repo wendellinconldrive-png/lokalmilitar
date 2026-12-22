@@ -42,6 +42,16 @@ describe("enterLandscapeSignature", () => {
     expect(calls).toEqual(["requestFullscreen", "lock:landscape"]);
   });
 
+  test("pede tela cheia uma vez só, sem opções (abertura rápida)", async () => {
+    const { element, doc, screenObject } = fakeEnv();
+    await enterLandscapeSignature(element, {
+      document: doc,
+      screen: screenObject,
+    });
+    expect(element.requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(element.requestFullscreen).toHaveBeenCalledWith();
+  });
+
   test("sem tela cheia ainda tenta a trava e não quebra (fallback)", async () => {
     const { doc, element, screenObject } = fakeEnv({
       fullscreenFails: true,
@@ -52,6 +62,7 @@ describe("enterLandscapeSignature", () => {
       screen: screenObject,
     });
     expect(result).toEqual({ fullscreen: false, locked: false });
+    expect(element.requestFullscreen).toHaveBeenCalledTimes(1);
     expect(screenObject.orientation.lock).toHaveBeenCalledWith("landscape");
   });
 

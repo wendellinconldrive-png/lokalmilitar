@@ -15,16 +15,13 @@ export const enterLandscapeSignature = async (element, env = {}) => {
 
   if (element?.requestFullscreen && !doc?.fullscreenElement) {
     try {
-      // Alguns navegadores aceitam esconder a barra de navegação; se a
-      // opção for recusada, tenta de novo sem opção nenhuma.
-      await element.requestFullscreen({ navigationUI: "hide" });
+      // Um pedido só, sem opções: pedir com { navigationUI: "hide" } e
+      // repetir sem opção quando recusado fazia o aparelho passar por
+      // duas transições de tela cheia antes de liberar a assinatura.
+      await element.requestFullscreen();
     } catch {
-      try {
-        await element.requestFullscreen();
-      } catch {
-        // Sem tela cheia: segue para tentar a trava mesmo assim (app
-        // instalado pode aceitar) e, se não der, fica o fallback largo.
-      }
+      // Sem tela cheia: segue para tentar a trava mesmo assim (app
+      // instalado pode aceitar) e, se não der, fica o fallback largo.
     }
   }
   result.fullscreen = Boolean(doc?.fullscreenElement);

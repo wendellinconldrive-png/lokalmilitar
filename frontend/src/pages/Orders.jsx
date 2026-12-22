@@ -121,6 +121,7 @@ export default function Orders({ mode }) {
   const [reportFilter, setReportFilter] = useState({ from: "", to: "", type: "ALL" });
   const [fulfillment, setFulfillment] = useState(null);
   const fulfillmentDialogRef = useRef(null);
+  const signatureRequestRef = useRef(0);
   const [signatureLandscape, setSignatureLandscape] = useState(null);
   const [autoPrintPending, setAutoPrintPending] = useState(false);
   const [savingJpeg, setSavingJpeg] = useState(false);
@@ -375,12 +376,15 @@ export default function Orders({ mode }) {
     });
   };
   const closeFulfillment = () => {
-    // Sai da paisagem/tela cheia da assinatura e volta ao normal.
+    // Invalida uma entrada em paisagem ainda em andamento e sai da
+    // paisagem/tela cheia da assinatura, voltando ao normal.
+    signatureRequestRef.current += 1;
     exitLandscapeSignature();
     setSignatureLandscape(null);
     setFulfillment(null);
   };
   const backToFulfillmentReview = () => {
+    signatureRequestRef.current += 1;
     exitLandscapeSignature();
     setSignatureLandscape(null);
     setFulfillment((current) => current ? { ...current, step: "review" } : current);
@@ -952,18 +956,33 @@ export default function Orders({ mode }) {
       toast.error(error.response?.data?.detail || "Não foi possível concluir o pedido");
     }
   });
-  const beginSignature = async () => {
+  const beginSignature = () => {
     if (isAdmin) {
       completeOrder();
       return;
     }
-    // Tela cheia + trava em paisagem: no Android/Chrome a trava só é
-    // aceita em tela cheia, então a ordem importa. Se o aparelho recusar
-    // (ex.: iPhone), a área larga aparece na própria tela e o cliente
-    // assina do mesmo jeito.
-    const landscape = await enterLandscapeSignature(fulfillmentDialogRef.current);
-    setSignatureLandscape(landscape);
+    // Mostra o quadro de assinatura na hora: tela cheia + trava em
+    // paisagem são transições do aparelho e demoram um pouco; esperar
+    // as duas terminarem deixava a tela parada na conferência. Elas
+    // seguem em segundo plano (a chamada parte ainda dentro do toque,
+    // como o navegador exige) e só atualizam a dica quando terminam.
+    // O canvas tem tamanho interno fixo, então girar no meio não apaga
+    // nem embaralha um traço já começado. Se o aparelho recusar
+    // (ex.: iPhone), a área larga já está na tela e o cliente assina
+    // do mesmo jeito.
+    const requestId = signatureRequestRef.current + 1;
+    signatureRequestRef.current = requestId;
+    setSignatureLandscape(null);
     setFulfillment((current) => current ? { ...current, step: "signature" } : current);
+    enterLandscapeSignature(fulfillmentDialogRef.current).then((landscape) => {
+      if (signatureRequestRef.current !== requestId) {
+        // Voltou/fechou enquanto a tela ainda virava: desfaz a entrada
+        // tardia para não ficar preso em tela cheia/paisagem.
+        exitLandscapeSignature();
+        return;
+      }
+      setSignatureLandscape(landscape);
+    });
   };
   const runPrint = async (pdf) => {
     const printLayout = printRoot?.querySelector(printMode === "a4" ? ".print-a4" : ".print-80");
